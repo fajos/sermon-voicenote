@@ -6,6 +6,8 @@ import {
   StructuredSermonOutput,
 } from '../types/sermon';
 
+const DEFAULT_PRODUCTION_API_URL = 'https://sermon-voicenote.vercel.app';
+
 function getApiBaseUrl(): string {
   const configured = (process.env.EXPO_PUBLIC_API_URL || '').trim().replace(/\/+$/, '');
   if (configured) return configured;
@@ -15,15 +17,14 @@ function getApiBaseUrl(): string {
     if (
       typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' ||
-        window.location.hostname === '127.0.0.1') &&
-      window.location.port === '8081'
+        window.location.hostname === '127.0.0.1')
     ) {
-      return 'http://localhost:8787';
+      return DEFAULT_PRODUCTION_API_URL;
     }
     return '';
   }
 
-  return 'http://localhost:8787';
+  return DEFAULT_PRODUCTION_API_URL;
 }
 
 const API_BASE_URL = getApiBaseUrl();
@@ -96,9 +97,10 @@ export async function transcribeSermonAudio(params: {
       method: 'POST',
       body: formData,
     });
-  } catch {
+  } catch (err) {
+    const detail = err instanceof Error ? ` (${err.message})` : '';
     throw new Error(
-      'Could not connect to the transcription service. Check your internet connection or try saving audio offline.'
+      `Could not connect to the transcription service${detail}. Check your internet connection or try saving audio offline.`
     );
   }
 
@@ -176,9 +178,10 @@ export async function structureSermonTranscript(params: {
         metadata: metadata ?? {},
       }),
     });
-  } catch {
+  } catch (err) {
+    const detail = err instanceof Error ? ` (${err.message})` : '';
     throw new Error(
-      'Could not connect to the note structuring service. Check your internet connection and try again.'
+      `Could not connect to the note structuring service${detail}. Check your internet connection and try again.`
     );
   }
 
