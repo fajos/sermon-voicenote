@@ -10,13 +10,17 @@
       "bundleIdentifier": "com.fajostech.sermonvoicenote",
       "supportsTablet": true,
       "infoPlist": {
-        "NSMicrophoneUsageDescription": "Sermon Voicenote uses your microphone to record sermons for voice-to-text transcription."
+        "NSMicrophoneUsageDescription": "Sermon Voicenote uses your microphone to record sermons for voice-to-text transcription.",
+        "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
       "package": "com.fajostech.sermonvoicenote",
       "permissions": [
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#08101E",
@@ -46,6 +50,11 @@
       ],
       "expo-sharing",
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "e3f69bc6-1170-4676-9bcd-ed8ce5578432"
+      }
+    }
   }
 }
