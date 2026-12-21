@@ -25,6 +25,8 @@ export const DEFAULT_SYSTEM_CONFIG = {
   pack40hNgn: 16000,
   supportEmail: 'support@fajostech.com',
   minAppVersion: '1.0.0',
+  iosStoreUrl: 'https://apps.apple.com/',
+  androidStoreUrl: 'https://play.google.com/store/apps/details?id=com.fajostech.sermonvoicenote',
 };
 
 const GOOGLE_CERTS_URL =
@@ -172,6 +174,44 @@ export async function authenticateRequest(request) {
     err.status = 401;
     throw err;
   }
+}
+
+/**
+ * Supports both signed-in Firebase users (Bearer token) AND unsigned-in
+ * iOS/Android buyers (X-RC-App-User-Id: $RCAnonymousID:...) whose purchase
+ * was verified and recorded in Firestore by our RevenueCat webhook.
+ * Satisfies Apple Guideline 5.1.1(v) (no sign-in required after IAP).
+ */
+export async function authenticateRequestOrAnonymousBuyer(request) {
+  const authHeader =
+    request.headers.get('authorization') ||
+    request.headers.get('Authorization') ||
+    '';
+  if (authHeader.trim()) {
+    return authenticateRequest(request);
+  }
+
+  const rcAnonId = (
+    request.headers.get('x-rc-app-user-id') ||
+    request.headers.get('X-RC-App-User-Id') ||
+    ''
+  ).trim();
+
+  if (rcAnonId && rcAnonId.startsWith('$RCAnonymousID:') && rcAnonId.length <= 128) {
+    const existing = await firestoreGet(`users/${rcAnonId}`);
+    if (existing) {
+      return {
+        uid: rcAnonId,
+        email: existing.email || '',
+        name: '',
+        isAnonymousBuyer: true,
+      };
+    }
+  }
+
+  const err = new Error('Please sign in or purchase a plan to transcribe and organize sermons.');
+  err.status = 401;
+  throw err;
 }
 
 async function getServiceAccountAccessToken() {
@@ -424,6 +464,11 @@ export function pickPublicSystemConfig(config) {
     pack40hNgn: Number(config.pack40hNgn ?? 16000),
     supportEmail: String(config.supportEmail || 'support@fajostech.com'),
     minAppVersion: String(config.minAppVersion || '1.0.0'),
+    iosStoreUrl: String(config.iosStoreUrl || 'https://apps.apple.com/'),
+    androidStoreUrl: String(
+      config.androidStoreUrl ||
+        'https://play.google.com/store/apps/details?id=com.fajostech.sermonvoicenote'
+    ),
   };
 }
 
@@ -440,6 +485,9 @@ function formatQuotaDoc(uid, email, data) {
     topupMinutes: Number(topupMinutes.toFixed(1)),
     remainingMinutes: Number((monthlyMinutes + topupMinutes).toFixed(1)),
     totalMinutesUsed: Number(totalMinutesUsed.toFixed(1)),
+    subscriptionProductId: data?.subscriptionProductId || null,
+    subscriptionExpiresAt: data?.subscriptionExpiresAt || null,
+    subscriptionCanceled: Boolean(data?.subscriptionCanceled),
     profile: {
       displayName: String(data?.profile?.displayName || ''),
       defaultChurch: String(data?.profile?.defaultChurch || ''),
@@ -636,6 +684,271 @@ export async function recordDeletionRequest({ email, reason }) {
   });
 }
 
+// --- Admin Helpers (locked to authorized admin email(s)) ---
+const DEFAULT_ADMIN_EMAILS = ['orjidom@yahoo.com'];
+
+export function isAdminEmail(email) {
+  const normalized = String(email || '').trim().toLowerCase();
+  if (!normalized) return false;
+  const envList = String(process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const allowed = envList.length > 0 ? envList : DEFAULT_ADMIN_EMAILS;
+  return allowed.includes(normalized);
+}
+
+export async function requireAdmin(request) {
+  const user = await authenticateRequest(request);
+  if (!isAdminEmail(user.email)) {
+    const err = new Error('Forbidden: Admin access required.');
+    err.status = 403;
+    throw err;
+  }
+  return user;
+}
+
+export async function listAllUsers() {
+  const token = await getServiceAccountAccessToken();
+  const res = await fetch(`${firestoreDocUrl('users')}?pageSize=200`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Failed to list users (${res.status}): ${errText}`);
+  }
+  const json = await res.json();
+  const docs = Array.isArray(json.documents) ? json.documents : [];
+  return docs
+    .map((doc) => {
+      const uid = String(doc.name || '').split('/').pop() || '';
+      const data = fromFirestoreDoc(doc);
+      return {
+        ...formatQuotaDoc(uid, data.email || '', data),
+        createdAt: data.createdAt || null,
+        updatedAt: data.updatedAt || null,
+      };
+    })
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+}
+
+export async function adminUpdateUser(uid, patch = {}) {
+  if (!uid || typeof uid !== 'string') {
+    throw new Error('User UID is required.');
+  }
+  const existing = await firestoreGet(`users/${uid}`);
+  const nowIso = new Date().toISOString();
+  const base = existing || {
+    email: String(patch.email || ''),
+    plan: 'free',
+    monthlyMinutes: 0,
+    topupMinutes: 0,
+    totalMinutesUsed: 0,
+    subscriptionProductId: null,
+    subscriptionExpiresAt: null,
+    subscriptionCanceled: false,
+    profile: {
+      displayName: '',
+      defaultChurch: '',
+      defaultLanguageProfile: 'auto',
+      includeTranslations: true,
+    },
+    createdAt: nowIso,
+  };
+
+  const currentProfile = base.profile || {};
+  const nextProfile = {
+    displayName:
+      typeof patch.displayName === 'string'
+        ? patch.displayName.trim().slice(0, 80)
+        : String(currentProfile.displayName || ''),
+    defaultChurch:
+      typeof patch.defaultChurch === 'string'
+        ? patch.defaultChurch.trim().slice(0, 120)
+        : String(currentProfile.defaultChurch || ''),
+    defaultLanguageProfile:
+      typeof patch.defaultLanguageProfile === 'string'
+        ? patch.defaultLanguageProfile.trim()
+        : String(currentProfile.defaultLanguageProfile || 'auto'),
+    includeTranslations:
+      typeof patch.includeTranslations === 'boolean'
+        ? patch.includeTranslations
+        : typeof currentProfile.includeTranslations === 'boolean'
+        ? currentProfile.includeTranslations
+        : true,
+  };
+
+  let monthlyMinutes =
+    typeof patch.monthlyMinutes === 'number' && Number.isFinite(patch.monthlyMinutes)
+      ? Math.max(0, Number(patch.monthlyMinutes.toFixed(1)))
+      : Number(base.monthlyMinutes ?? 0);
+
+  let topupMinutes =
+    typeof patch.topupMinutes === 'number' && Number.isFinite(patch.topupMinutes)
+      ? Math.max(0, Number(patch.topupMinutes.toFixed(1)))
+      : Number(base.topupMinutes ?? 0);
+
+  if (typeof patch.addTopupMinutes === 'number' && Number.isFinite(patch.addTopupMinutes)) {
+    topupMinutes = Math.max(0, Number((topupMinutes + patch.addTopupMinutes).toFixed(1)));
+  }
+
+  const nextPayload = {
+    ...base,
+    email: typeof patch.email === 'string' && patch.email.trim() ? patch.email.trim() : base.email || '',
+    plan: typeof patch.plan === 'string' && patch.plan.trim() ? patch.plan.trim() : base.plan || 'free',
+    monthlyMinutes,
+    topupMinutes,
+    subscriptionProductId:
+      patch.subscriptionProductId !== undefined
+        ? patch.subscriptionProductId
+        : base.subscriptionProductId || null,
+    subscriptionExpiresAt:
+      patch.subscriptionExpiresAt !== undefined
+        ? patch.subscriptionExpiresAt
+        : base.subscriptionExpiresAt || null,
+    subscriptionCanceled:
+      typeof patch.subscriptionCanceled === 'boolean'
+        ? patch.subscriptionCanceled
+        : Boolean(base.subscriptionCanceled),
+    profile: nextProfile,
+    updatedAt: nowIso,
+  };
+
+  await firestoreSet(`users/${uid}`, nextPayload);
+  return {
+    ...formatQuotaDoc(uid, nextPayload.email, nextPayload),
+    createdAt: nextPayload.createdAt || null,
+    updatedAt: nowIso,
+  };
+}
+
+export async function updateSystemConfig(patch = {}) {
+  const current = await getSystemConfig();
+  const next = {
+    ...current,
+    updatedAt: new Date().toISOString(),
+  };
+
+  const numberFields = [
+    'freeWelcomeMinutes',
+    'proMonthlyMinutes',
+    'proYearlyMinutes',
+    'churchMonthlyMinutes',
+    'proMonthlyNgn',
+    'proYearlyNgn',
+    'churchMonthlyNgn',
+    'pack5hNgn',
+    'pack15hNgn',
+    'pack40hNgn',
+  ];
+  const stringFields = [
+    'transcriptionModel',
+    'structuringModel',
+    'maintenanceMessage',
+    'proMonthlyPriceLabel',
+    'proYearlyPriceLabel',
+    'churchMonthlyPriceLabel',
+    'pack5hPriceLabel',
+    'pack15hPriceLabel',
+    'pack40hPriceLabel',
+    'paystackCurrency',
+    'supportEmail',
+    'minAppVersion',
+    'iosStoreUrl',
+    'androidStoreUrl',
+  ];
+  const boolFields = ['maintenanceMode', 'paywallEnabled'];
+
+  for (const key of numberFields) {
+    if (patch[key] !== undefined && Number.isFinite(Number(patch[key]))) {
+      next[key] = Math.max(0, Number(patch[key]));
+    }
+  }
+  for (const key of stringFields) {
+    if (typeof patch[key] === 'string') {
+      next[key] = patch[key].trim();
+    }
+  }
+  for (const key of boolFields) {
+    if (typeof patch[key] === 'boolean') {
+      next[key] = patch[key];
+    }
+  }
+
+  await firestoreSet('system_config/app', next);
+  // Immediately refresh in-memory cache
+  cachedSystemConfig = next;
+  cachedSystemConfigExpiresAt = Date.now() + 60 * 1000;
+  return next;
+}
+
+// --- Public Read-Only Shared Sermon Links (Firestore: shared_sermons/{shareId}) ---
+export async function saveSharedSermon(payload) {
+  const shareId =
+    crypto.randomBytes(5).toString('base64url').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) ||
+    `s${Date.now().toString(36)}`;
+  const nowIso = new Date().toISOString();
+
+  const doc = {
+    shareId,
+    title: String(payload.title || 'Sermon Note').slice(0, 180),
+    church: String(payload.church || '').slice(0, 120),
+    preacher: String(payload.preacher || '').slice(0, 120),
+    series: String(payload.series || '').slice(0, 120),
+    sermonDate: String(payload.sermonDate || '').slice(0, 32),
+    languages: String(payload.languages || '').slice(0, 120),
+    summary: String(payload.summary || '').slice(0, 2000),
+    keyTakeawaysJson: JSON.stringify(
+      Array.isArray(payload.keyTakeaways) ? payload.keyTakeaways.slice(0, 20) : []
+    ),
+    scripturesJson: JSON.stringify(
+      Array.isArray(payload.scriptures) ? payload.scriptures.slice(0, 30) : []
+    ),
+    actionPointsJson: JSON.stringify(
+      Array.isArray(payload.actionPoints) ? payload.actionPoints.slice(0, 20) : []
+    ),
+    prayerPointsJson: JSON.stringify(
+      Array.isArray(payload.prayerPoints) ? payload.prayerPoints.slice(0, 20) : []
+    ),
+    sharedByUid: String(payload.sharedByUid || ''),
+    createdAt: nowIso,
+  };
+
+  await firestoreSet(`shared_sermons/${shareId}`, doc);
+  return doc;
+}
+
+export async function getSharedSermon(shareId) {
+  const safeId = String(shareId || '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  const doc = await firestoreGet(`shared_sermons/${safeId}`);
+  if (!doc) return null;
+
+  const safeParse = (raw) => {
+    try {
+      return JSON.parse(raw || '[]');
+    } catch {
+      return [];
+    }
+  };
+
+  return {
+    shareId: doc.shareId || safeId,
+    title: doc.title || 'Sermon Note',
+    church: doc.church || '',
+    preacher: doc.preacher || '',
+    series: doc.series || '',
+    sermonDate: doc.sermonDate || '',
+    languages: doc.languages || '',
+    summary: doc.summary || '',
+    keyTakeaways: safeParse(doc.keyTakeawaysJson),
+    scriptures: safeParse(doc.scripturesJson),
+    actionPoints: safeParse(doc.actionPointsJson),
+    prayerPoints: safeParse(doc.prayerPointsJson),
+    createdAt: doc.createdAt || '',
+  };
+}
+
 // --- Billing & Entitlements (RevenueCat + Paystack) ---
 function parseUsdCents(label, fallbackCents) {
   const cleaned = String(label || '').replace(/[^0-9.]/g, '');
@@ -719,11 +1032,12 @@ export async function applyBillingEvent({
   eventId,
   uid,
   email = '',
-  action, // 'subscription_active' | 'credit_pack' | 'subscription_expired'
+  action, // 'subscription_active' | 'subscription_canceled' | 'credit_pack' | 'subscription_expired'
   plan = 'free',
   minutes = 0,
   provider = 'unknown',
   productId = '',
+  expiresAt = null,
 }) {
   const safeEventId = String(eventId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
   if (!safeEventId || !uid) {
@@ -744,6 +1058,9 @@ export async function applyBillingEvent({
     monthlyMinutes: 0,
     topupMinutes: 0,
     totalMinutesUsed: 0,
+    subscriptionProductId: null,
+    subscriptionExpiresAt: null,
+    subscriptionCanceled: false,
     profile: {
       displayName: '',
       defaultChurch: '',
@@ -756,15 +1073,31 @@ export async function applyBillingEvent({
   let nextPlan = base.plan || 'free';
   let nextMonthly = Math.max(0, Number(base.monthlyMinutes ?? 0));
   let nextTopup = Math.max(0, Number(base.topupMinutes ?? 0));
+  let nextSubProductId = base.subscriptionProductId || null;
+  let nextSubExpiresAt = base.subscriptionExpiresAt || null;
+  let nextSubCanceled = Boolean(base.subscriptionCanceled);
 
   if (action === 'subscription_active') {
     nextPlan = plan || 'pro';
     nextMonthly = Math.max(0, Number(minutes || 0));
+    nextSubProductId = productId || nextSubProductId;
+    nextSubExpiresAt = expiresAt || nextSubExpiresAt;
+    nextSubCanceled = false;
+  } else if (action === 'subscription_canceled') {
+    // User canceled auto-renewal; keep remaining monthly minutes until expiresAt,
+    // but unlock Paywall buttons so they can re-subscribe anytime.
+    nextSubCanceled = true;
+    if (expiresAt) {
+      nextSubExpiresAt = expiresAt;
+    }
   } else if (action === 'credit_pack') {
     nextTopup = Number((nextTopup + Math.max(0, Number(minutes || 0))).toFixed(1));
   } else if (action === 'subscription_expired') {
     nextPlan = 'free';
     nextMonthly = 0;
+    nextSubProductId = null;
+    nextSubExpiresAt = null;
+    nextSubCanceled = false;
   }
 
   const updatedUser = {
@@ -773,6 +1106,9 @@ export async function applyBillingEvent({
     plan: nextPlan,
     monthlyMinutes: nextMonthly,
     topupMinutes: nextTopup,
+    subscriptionProductId: nextSubProductId,
+    subscriptionExpiresAt: nextSubExpiresAt,
+    subscriptionCanceled: nextSubCanceled,
     updatedAt: nowIso,
   };
 

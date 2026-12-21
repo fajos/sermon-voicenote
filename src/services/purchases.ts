@@ -67,6 +67,59 @@ export async function syncPurchaseUser(uid: string | null): Promise<void> {
   }
 }
 
+export interface LocalStoreSubscription {
+  activeProductId: string | null;
+  expiresAt: string | null;
+  canceled: boolean;
+}
+
+export async function fetchLocalStoreSubscription(): Promise<LocalStoreSubscription | null> {
+  if (!ensureRevenueCatConfigured()) return null;
+  try {
+    const info = await Purchases.getCustomerInfo();
+    const activeIds = info?.activeSubscriptions ?? [];
+    if (activeIds.length === 0) {
+      return { activeProductId: null, expiresAt: null, canceled: false };
+    }
+
+    // Prefer yearly if multiple active IDs appear during upgrade transition
+    const matchedId =
+      activeIds.find((id) => id.toLowerCase().includes('yearly')) || activeIds[0];
+
+    const subMap = (
+      info as unknown as {
+        subscriptionsByProductIdentifier?: Record<
+          string,
+          { expiresDate?: string | null; willRenew?: boolean }
+        >;
+      }
+    ).subscriptionsByProductIdentifier;
+
+    const subDetail = subMap?.[matchedId];
+    const expiresAt =
+      subDetail?.expiresDate ||
+      info?.allExpirationDates?.[matchedId] ||
+      null;
+    const canceled =
+      typeof subDetail?.willRenew === 'boolean' ? !subDetail.willRenew : false;
+
+    const lower = matchedId.toLowerCase();
+    const normalizedId = lower.includes('yearly')
+      ? 'pro_yearly'
+      : lower.includes('church')
+      ? 'church_monthly'
+      : 'pro_monthly';
+
+    return {
+      activeProductId: normalizedId,
+      expiresAt,
+      canceled,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchStorePriceMap(): Promise<Record<string, string>> {
   if (!ensureRevenueCatConfigured()) return {};
   const map: Record<string, string> = {};

@@ -36,6 +36,16 @@ export async function syncPurchaseUser(_uid: string | null): Promise<void> {
   // Web uses Paystack checkout directly; Firebase UID is sent via Bearer token.
 }
 
+export interface LocalStoreSubscription {
+  activeProductId: string | null;
+  expiresAt: string | null;
+  canceled: boolean;
+}
+
+export async function fetchLocalStoreSubscription(): Promise<LocalStoreSubscription | null> {
+  return null;
+}
+
 export async function fetchStorePriceMap(): Promise<Record<string, string>> {
   return {};
 }

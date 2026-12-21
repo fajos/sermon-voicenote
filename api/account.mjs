@@ -1,5 +1,6 @@
 import {
   authenticateRequest,
+  authenticateRequestOrAnonymousBuyer,
   deleteUserAccount,
   getOrCreateUserQuota,
   isFirebaseAdminConfigured,
@@ -20,7 +21,7 @@ export async function GET(request) {
   }
 
   try {
-    const user = await authenticateRequest(request);
+    const user = await authenticateRequestOrAnonymousBuyer(request);
     const quota = await getOrCreateUserQuota(user.uid, user.email);
     return jsonResponse({
       authEnabled: true,

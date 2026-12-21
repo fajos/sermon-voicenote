@@ -133,6 +133,17 @@ export async function POST(request) {
       return jsonResponse({ ok: true, ignored: 'Missing grant or uid' });
     }
 
+    const days =
+      grant.productId === 'pro_yearly'
+        ? 365
+        : grant.kind === 'subscription'
+        ? 30
+        : 0;
+    const expiresAt =
+      days > 0
+        ? new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+        : null;
+
     const result = await applyBillingEvent({
       eventId: `paystack_${reference || Date.now()}`,
       uid,
@@ -142,6 +153,7 @@ export async function POST(request) {
       minutes: grant.minutes,
       provider: 'paystack',
       productId: grant.productId,
+      expiresAt,
     });
 
     return jsonResponse({ ok: true, ...result });

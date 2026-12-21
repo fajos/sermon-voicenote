@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Linking,
+  Platform,
   ScrollView,
   StyleSheet,
   Switch,
@@ -10,9 +12,15 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LanguagePicker } from '../components/LanguagePicker';
+import { SUPPORT_EMAIL } from '../constants/legal';
+import { grantAiConsent, hasAiConsent, revokeAiConsent } from '../storage/aiConsent';
 import { COLORS, RADIUS, SPACING } from '../theme/theme';
 import { AppSettings } from '../types/sermon';
+import { INSTALLED_APP_VERSION } from '../utils/version';
 import { LegalDocType } from './LegalScreen';
+
+const DEVELOPER_WEBSITE = 'https://fajostech.com';
+const WEB_APP_URL = 'https://sermon-voicenote.vercel.app';
 
 interface SettingsScreenProps {
   settings: AppSettings;
@@ -29,6 +37,20 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
   const [savedNotice, setSavedNotice] = useState(false);
+  const [aiConsentGranted, setAiConsentGranted] = useState(false);
+
+  useEffect(() => {
+    void hasAiConsent().then(setAiConsentGranted);
+  }, []);
+
+  const handleToggleAiConsent = async (val: boolean) => {
+    if (val) {
+      await grantAiConsent();
+    } else {
+      await revokeAiConsent();
+    }
+    setAiConsentGranted(val);
+  };
 
   const handleSave = async () => {
     await onSave({
@@ -46,9 +68,7 @@ export function SettingsScreen({
           <Ionicons name="arrow-back" size={22} color={COLORS.ink} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Preferences</Text>
-        <TouchableOpacity onPress={handleSave} style={styles.saveHeaderBtn}>
-          <Text style={styles.saveHeaderText}>Save</Text>
-        </TouchableOpacity>
+        <View style={{ width: 34 }} />
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -110,6 +130,26 @@ export function SettingsScreen({
           </Text>
         </View>
 
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>AI Data Processing</Text>
+          <View style={[styles.switchRow, { marginTop: 4, borderTopWidth: 0, paddingTop: 0 }]}>
+            <View style={{ flex: 1, paddingRight: SPACING.md }}>
+              <Text style={styles.switchTitle}>
+                Allow AI Transcription &amp; Study Assistant
+              </Text>
+              <Text style={styles.helperText}>
+                Permits sending your sermon audio, transcripts, and Ask My Sermons questions securely to OpenAI for processing. Turn off anytime to revoke permission.
+              </Text>
+            </View>
+            <Switch
+              value={aiConsentGranted}
+              onValueChange={handleToggleAiConsent}
+              trackColor={{ false: COLORS.border, true: COLORS.primary }}
+              thumbColor={COLORS.white}
+            />
+          </View>
+        </View>
+
         <View style={styles.infoCard}>
           <Ionicons name="shield-checkmark-outline" size={20} color={COLORS.primary} />
           <View style={{ flex: 1 }}>
@@ -123,6 +163,40 @@ export function SettingsScreen({
         <TouchableOpacity style={styles.primaryBtn} onPress={handleSave}>
           <Text style={styles.primaryBtnText}>Save Preferences</Text>
         </TouchableOpacity>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>About & Developer</Text>
+          <View style={styles.aboutRow}>
+            <Text style={styles.aboutLabel}>Developer</Text>
+            <Text style={styles.aboutValue}>Fajostech / Femi Adeyemi</Text>
+          </View>
+          <View style={styles.aboutRow}>
+            <Text style={styles.aboutLabel}>Website</Text>
+            <TouchableOpacity onPress={() => void Linking.openURL(DEVELOPER_WEBSITE)}>
+              <Text style={styles.aboutLink}>fajostech.com</Text>
+            </TouchableOpacity>
+          </View>
+          {Platform.OS !== 'ios' ? (
+            <View style={styles.aboutRow}>
+              <Text style={styles.aboutLabel}>Web App</Text>
+              <TouchableOpacity onPress={() => void Linking.openURL(WEB_APP_URL)}>
+                <Text style={styles.aboutLink}>sermon-voicenote.vercel.app</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+          <View style={styles.aboutRow}>
+            <Text style={styles.aboutLabel}>Support</Text>
+            <TouchableOpacity
+              onPress={() => void Linking.openURL(`mailto:${SUPPORT_EMAIL}`)}
+            >
+              <Text style={styles.aboutLink}>{SUPPORT_EMAIL}</Text>
+            </TouchableOpacity>
+          </View>
+          <View style={[styles.aboutRow, styles.aboutRowLast]}>
+            <Text style={styles.aboutLabel}>App Version</Text>
+            <Text style={styles.aboutValue}>v{INSTALLED_APP_VERSION}</Text>
+          </View>
+        </View>
 
         <View style={styles.legalLinksRow}>
           <TouchableOpacity onPress={() => onOpenLegal('privacy')}>
@@ -283,5 +357,33 @@ const styles = StyleSheet.create({
   },
   legalDot: {
     color: COLORS.inkMuted,
+  },
+  aboutRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  aboutRowLast: {
+    borderBottomWidth: 0,
+    paddingBottom: 2,
+  },
+  aboutLabel: {
+    fontSize: 13,
+    color: COLORS.inkSecondary,
+    fontWeight: '600',
+  },
+  aboutValue: {
+    fontSize: 13,
+    color: COLORS.ink,
+    fontWeight: '700',
+  },
+  aboutLink: {
+    fontSize: 13,
+    color: COLORS.primary,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
   },
 });

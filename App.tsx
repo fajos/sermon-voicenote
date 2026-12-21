@@ -1,14 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Platform,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { AppGateScreen } from './src/components/AppGateScreen';
 import { AccountScreen } from './src/screens/AccountScreen';
+import { AdminDashboardScreen } from './src/screens/AdminDashboardScreen';
 import { LegalDocType, LegalScreen } from './src/screens/LegalScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { PaywallScreen } from './src/screens/PaywallScreen';
 import { RecordScreen } from './src/screens/RecordScreen';
 import { SermonDetailScreen } from './src/screens/SermonDetailScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { isAdminUserEmail } from './src/services/adminApi';
 import {
   RemoteSystemConfig,
   UserQuota,
@@ -26,6 +36,7 @@ import {
 } from './src/storage/settings';
 import { COLORS } from './src/theme/theme';
 import { AppSettings, SermonNote } from './src/types/sermon';
+import { INSTALLED_APP_VERSION, isVersionOutdated } from './src/utils/version';
 
 type Route =
   | { name: 'library' }
@@ -33,6 +44,7 @@ type Route =
   | { name: 'detail'; sermonId: string }
   | { name: 'settings' }
   | { name: 'account' }
+  | { name: 'admin' }
   | { name: 'paywall' }
   | { name: 'legal'; doc: LegalDocType; returnTo: 'paywall' | 'account' | 'settings' };
 
@@ -80,12 +92,10 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeAuthState((user) => {
       setUserEmail(user?.email ?? null);
-      void syncPurchaseUser(user?.uid ?? null);
-      if (user) {
+      void syncPurchaseUser(user?.uid ?? null).then(() => {
+        // Refresh quota for both signed-in users AND anonymous iOS/Android buyers
         void refreshQuota();
-      } else {
-        setQuota(null);
-      }
+      });
     });
     return unsub;
   }, [refreshQuota]);
@@ -162,14 +172,52 @@ export default function App() {
       ? sermons.find((s) => s.id === route.sermonId) ?? null
       : null;
 
+  const isAdmin = isAdminUserEmail(userEmail);
+  const needsForceUpdate =
+    Platform.OS !== 'web' &&
+    Boolean(remoteConfig?.minAppVersion) &&
+    isVersionOutdated(INSTALLED_APP_VERSION, remoteConfig?.minAppVersion);
+  const isMaintenanceBlocked =
+    Boolean(remoteConfig?.maintenanceMode) && !isAdmin;
+
+  const refreshRemoteConfig = async () => {
+    const cfg = await fetchRemoteSystemConfig();
+    if (cfg) setRemoteConfig(cfg);
+  };
+
   return (
     <SafeAreaProvider>
       <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
         <StatusBar style="dark" />
+        {isAdmin && remoteConfig?.maintenanceMode ? (
+          <TouchableOpacity
+            style={styles.adminMaintBanner}
+            onPress={() => setRoute({ name: 'admin' })}
+          >
+            <Text style={styles.adminMaintText}>
+              Maintenance Mode is ON (Admin bypass active) — Tap to manage
+            </Text>
+          </TouchableOpacity>
+        ) : null}
         {!ready ? (
           <View style={styles.loading}>
             <ActivityIndicator size="large" color={COLORS.primary} />
           </View>
+        ) : isMaintenanceBlocked ? (
+          <AppGateScreen
+            mode="maintenance"
+            message={remoteConfig?.maintenanceMessage}
+            onRetry={refreshRemoteConfig}
+          />
+        ) : needsForceUpdate ? (
+          <AppGateScreen
+            mode="update"
+            currentVersion={INSTALLED_APP_VERSION}
+            minVersion={remoteConfig?.minAppVersion}
+            iosStoreUrl={remoteConfig?.iosStoreUrl}
+            androidStoreUrl={remoteConfig?.androidStoreUrl}
+            onRetry={refreshRemoteConfig}
+          />
         ) : route.name === 'library' ? (
           <LibraryScreen
             sermons={sermons}
@@ -202,7 +250,9 @@ export default function App() {
             quota={quota}
             remoteConfig={remoteConfig}
             onQuotaUpdate={setQuota}
-            onPurchaseSuccess={() => setRoute({ name: 'account' })}
+            onPurchaseSuccess={() =>
+              setRoute(userEmail ? { name: 'account' } : { name: 'library' })
+            }
             onOpenLegal={(doc) =>
               setRoute({ name: 'legal', doc, returnTo: 'paywall' })
             }
@@ -219,10 +269,20 @@ export default function App() {
             onSaveSettings={handleSaveSettings}
             onSignedOut={handleSignedOut}
             onOpenPaywall={() => setRoute({ name: 'paywall' })}
+            onOpenAdmin={() => setRoute({ name: 'admin' })}
             onOpenLegal={(doc) =>
               setRoute({ name: 'legal', doc, returnTo: 'account' })
             }
             onBack={() => setRoute({ name: 'library' })}
+          />
+        ) : route.name === 'admin' ? (
+          <AdminDashboardScreen
+            onConfigSaved={async () => {
+              const cfg = await fetchRemoteSystemConfig();
+              setRemoteConfig(cfg);
+            }}
+            onUsersChanged={refreshQuota}
+            onBack={() => setRoute({ name: 'account' })}
           />
         ) : route.name === 'legal' ? (
           <LegalScreen
@@ -273,5 +333,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: COLORS.background,
+  },
+  adminMaintBanner: {
+    backgroundColor: COLORS.danger,
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
+  adminMaintText: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

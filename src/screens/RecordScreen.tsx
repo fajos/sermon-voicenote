@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { AiConsentModal } from '../components/AiConsentModal';
 import { AudioPlayerBar } from '../components/AudioPlayerBar';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { useSermonRecorder } from '../hooks/useSermonRecorder';
@@ -18,6 +19,7 @@ import {
   transcribeSermonChunks,
 } from '../services/api';
 import { pickAndPrepareAudioFile } from '../services/audioImport';
+import { grantAiConsent, hasAiConsent } from '../storage/aiConsent';
 import { createId, saveSermon } from '../storage/database';
 import { COLORS, RADIUS, SPACING } from '../theme/theme';
 import {
@@ -63,6 +65,9 @@ export function RecordScreen({
 
   const [processingStage, setProcessingStage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingConsentAction, setPendingConsentAction] = useState<
+    'transcribe' | 'structure' | null
+  >(null);
 
   const handleStopRecording = async () => {
     setErrorMsg(null);
@@ -156,6 +161,10 @@ export function RecordScreen({
         ? [recordedUri]
         : [];
     if (chunksToProcess.length === 0) return;
+    if (!(await hasAiConsent())) {
+      setPendingConsentAction('transcribe');
+      return;
+    }
     setErrorMsg(null);
 
     try {
@@ -219,6 +228,10 @@ export function RecordScreen({
     const raw = pastedTranscript.trim();
     if (!raw) {
       setErrorMsg('Paste or type a sermon transcript first.');
+      return;
+    }
+    if (!(await hasAiConsent())) {
+      setPendingConsentAction('structure');
       return;
     }
     setErrorMsg(null);
@@ -628,6 +641,21 @@ export function RecordScreen({
           />
         </View>
       </ScrollView>
+
+      <AiConsentModal
+        visible={Boolean(pendingConsentAction)}
+        onAccept={async () => {
+          const action = pendingConsentAction;
+          setPendingConsentAction(null);
+          await grantAiConsent();
+          if (action === 'transcribe') {
+            void handleTranscribeAndStructure();
+          } else if (action === 'structure') {
+            void handleStructurePastedText();
+          }
+        }}
+        onDecline={() => setPendingConsentAction(null)}
+      />
     </View>
   );
 }

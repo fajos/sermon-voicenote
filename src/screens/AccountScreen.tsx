@@ -11,7 +11,12 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { isAdminUserEmail } from '../services/adminApi';
 import { UserQuota, deleteMyAccount, syncUserProfile } from '../services/api';
+import {
+  LocalStoreSubscription,
+  fetchLocalStoreSubscription,
+} from '../services/purchases';
 import {
   formatFirebaseAuthError,
   isFirebaseClientConfigured,
@@ -37,6 +42,7 @@ interface AccountScreenProps {
   ) => Promise<void>;
   onSignedOut: () => Promise<void>;
   onOpenPaywall: () => void;
+  onOpenAdmin: () => void;
   onOpenLegal: (doc: LegalDocType) => void;
   onBack: () => void;
 }
@@ -52,6 +58,24 @@ function formatMinutesAsHours(mins: number): string {
   return `${hrs}h ${rem}m`;
 }
 
+function formatExpiryDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function formatPlanLabel(quota: UserQuota): string {
+  if (quota.subscriptionProductId === 'pro_yearly') return 'PRO YEARLY';
+  if (quota.subscriptionProductId === 'pro_monthly') return 'PRO MONTHLY';
+  if (quota.subscriptionProductId === 'church_monthly') return 'CHURCH PLAN';
+  return `${(quota.plan || 'free').toUpperCase()} PLAN`;
+}
+
 export function AccountScreen({
   userEmail,
   quota,
@@ -61,10 +85,13 @@ export function AccountScreen({
   onSaveSettings,
   onSignedOut,
   onOpenPaywall,
+  onOpenAdmin,
   onOpenLegal,
   onBack,
 }: AccountScreenProps) {
   const safeSettings = settings ?? DEFAULT_SETTINGS;
+  const isAdmin = isAdminUserEmail(userEmail);
+  const [localSub, setLocalSub] = useState<LocalStoreSubscription | null>(null);
   const [authMode, setAuthMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -80,6 +107,23 @@ export function AccountScreen({
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   const firebaseReady = isFirebaseClientConfigured();
+
+  useEffect(() => {
+    let active = true;
+    fetchLocalStoreSubscription()
+      .then((sub) => {
+        if (active && sub) setLocalSub(sub);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [userEmail]);
+
+  const effectiveExpiresAt =
+    quota?.subscriptionExpiresAt || localSub?.expiresAt || null;
+  const effectiveCanceled =
+    quota?.subscriptionCanceled ?? localSub?.canceled ?? false;
 
   // Sync form fields from cloud profile when signed-in user or cloud profile changes,
   // and clear all fields immediately when signed out.
@@ -401,6 +445,11 @@ export function AccountScreen({
                   <Text style={styles.emailText} numberOfLines={1}>
                     {displayName || userEmail}
                   </Text>
+                  {displayName ? (
+                    <Text style={styles.emailSubText} numberOfLines={1} selectable>
+                      {userEmail}
+                    </Text>
+                  ) : null}
                   <View style={styles.syncRow}>
                     <Ionicons name="cloud-done-outline" size={13} color={COLORS.success} />
                     <Text style={styles.syncBadgeText}>Cloud profile sync active</Text>
@@ -412,10 +461,46 @@ export function AccountScreen({
               </View>
 
               <View style={styles.quotaPanel}>
-                <Text style={styles.quotaLabel}>Transcription Time Remaining</Text>
+                <View style={styles.quotaHeaderRow}>
+                  <Text style={styles.quotaLabel}>Transcription Time Remaining</Text>
+                  {quota ? (
+                    <View style={styles.planPill}>
+                      <Text style={styles.planPillText}>{formatPlanLabel(quota)}</Text>
+                    </View>
+                  ) : null}
+                </View>
                 <Text style={styles.quotaBig}>
                   {quota ? formatMinutesAsHours(quota.remainingMinutes) : 'Loading...'}
                 </Text>
+
+                {quota && (quota.plan !== 'free' || localSub?.activeProductId) ? (
+                  <View style={styles.expiryPill}>
+                    <Ionicons
+                      name={effectiveCanceled ? 'alert-circle-outline' : 'calendar-outline'}
+                      size={13}
+                      color={effectiveCanceled ? COLORS.danger : COLORS.primaryDark}
+                    />
+                    <Text
+                      style={[
+                        styles.expiryText,
+                        effectiveCanceled && { color: COLORS.danger },
+                      ]}
+                    >
+                      {formatExpiryDate(effectiveExpiresAt)
+                        ? effectiveCanceled
+                          ? `Canceled · Monthly plan expires ${formatExpiryDate(
+                              effectiveExpiresAt
+                            )}`
+                          : `Monthly plan renews / expires ${formatExpiryDate(
+                              effectiveExpiresAt
+                            )}`
+                        : effectiveCanceled
+                        ? 'Subscription canceled'
+                        : 'Active subscription'}
+                    </Text>
+                  </View>
+                ) : null}
+
                 {quota ? (
                   <View style={styles.quotaSplitRow}>
                     <View style={styles.quotaStat}>
@@ -423,6 +508,12 @@ export function AccountScreen({
                         {formatMinutesAsHours(quota.monthlyMinutes)}
                       </Text>
                       <Text style={styles.quotaStatLabel}>Monthly Plan</Text>
+                      {formatExpiryDate(effectiveExpiresAt) &&
+                      quota.monthlyMinutes > 0 ? (
+                        <Text style={styles.quotaStatSub}>
+                          Exp. {formatExpiryDate(effectiveExpiresAt)}
+                        </Text>
+                      ) : null}
                     </View>
                     <View style={styles.quotaDivider} />
                     <View style={styles.quotaStat}>
@@ -430,6 +521,7 @@ export function AccountScreen({
                         {formatMinutesAsHours(quota.topupMinutes)}
                       </Text>
                       <Text style={styles.quotaStatLabel}>Top-Up Credits</Text>
+                      <Text style={styles.quotaStatSub}>Never expires</Text>
                     </View>
                     <View style={styles.quotaDivider} />
                     <View style={styles.quotaStat}>
@@ -516,6 +608,21 @@ export function AccountScreen({
             </View>
           </>
         )}
+
+        {isAdmin ? (
+          <TouchableOpacity style={styles.adminCard} onPress={onOpenAdmin}>
+            <View style={styles.adminIcon}>
+              <Ionicons name="shield-checkmark" size={20} color={COLORS.white} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.adminTitle}>Admin Dashboard</Text>
+              <Text style={styles.upgradeSub}>
+                Manage users, adjust minutes/plans, and update system_config live.
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={COLORS.ink} />
+          </TouchableOpacity>
+        ) : null}
 
         <TouchableOpacity style={styles.upgradeCard} onPress={onOpenPaywall}>
           <View style={styles.upgradeIcon}>
@@ -738,6 +845,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.ink,
   },
+  emailSubText: {
+    fontSize: 12,
+    color: COLORS.inkSecondary,
+    marginTop: 1,
+  },
   syncRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -775,6 +887,44 @@ const styles = StyleSheet.create({
     color: COLORS.inkMuted,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
+  },
+  quotaHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  planPill: {
+    backgroundColor: COLORS.badgeLangBg,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: RADIUS.full,
+  },
+  planPillText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: COLORS.badgeLangText,
+  },
+  expiryPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.primaryLight,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: RADIUS.full,
+    marginTop: 2,
+  },
+  expiryText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  quotaStatSub: {
+    fontSize: 10,
+    color: COLORS.inkMuted,
+    marginTop: 1,
   },
   quotaBig: {
     fontSize: 28,
@@ -819,6 +969,29 @@ const styles = StyleSheet.create({
     borderColor: '#F7C9B6',
     borderRadius: RADIUS.lg,
     padding: SPACING.lg,
+  },
+  adminCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.ink,
+    borderRadius: RADIUS.lg,
+    padding: SPACING.lg,
+  },
+  adminIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adminTitle: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: COLORS.ink,
   },
   upgradeIcon: {
     width: 40,

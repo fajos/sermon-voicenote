@@ -3,7 +3,7 @@ export const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 export const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-RC-App-User-Id',
 };
 
 export function jsonResponse(body, status = 200) {

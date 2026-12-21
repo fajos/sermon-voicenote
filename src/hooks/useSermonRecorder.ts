@@ -120,6 +120,8 @@ export function useSermonRecorder() {
       await setAudioModeAsync({
         playsInSilentMode: true,
         allowsRecording: true,
+        shouldPlayInBackground: true,
+        allowsBackgroundRecording: true,
       });
 
       await recorder.prepareToRecordAsync();

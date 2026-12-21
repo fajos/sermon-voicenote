@@ -44,6 +44,10 @@ export async function POST(request) {
     const eventId = `rc_${event.id || `${eventType}_${Date.now()}`}`;
     const productId = String(event.product_id || '').trim();
     const email = String(event.subscriber_attributes?.$email?.value || '').trim();
+    const expiresAt =
+      typeof event.expiration_at_ms === 'number' && event.expiration_at_ms > 0
+        ? new Date(event.expiration_at_ms).toISOString()
+        : null;
 
     if (!uid) {
       return jsonResponse({ ok: true, ignored: 'Missing app_user_id' });
@@ -52,7 +56,12 @@ export async function POST(request) {
     const sysConfig = await getSystemConfig();
     const grant = resolveProductGrant(productId, sysConfig);
 
-    if (eventType === 'INITIAL_PURCHASE' || eventType === 'RENEWAL' || eventType === 'UNCANCELLATION') {
+    if (
+      eventType === 'INITIAL_PURCHASE' ||
+      eventType === 'RENEWAL' ||
+      eventType === 'UNCANCELLATION' ||
+      eventType === 'PRODUCT_CHANGE'
+    ) {
       if (!grant) {
         return jsonResponse({ ok: true, ignored: `Unknown product_id: ${productId}` });
       }
@@ -65,6 +74,22 @@ export async function POST(request) {
         minutes: grant.minutes,
         provider: 'revenuecat',
         productId: grant.productId,
+        expiresAt,
+      });
+      return jsonResponse({ ok: true, ...result });
+    }
+
+    if (eventType === 'CANCELLATION') {
+      const result = await applyBillingEvent({
+        eventId,
+        uid,
+        email,
+        action: 'subscription_canceled',
+        plan: grant?.plan || 'pro',
+        minutes: 0,
+        provider: 'revenuecat',
+        productId: grant?.productId || productId,
+        expiresAt,
       });
       return jsonResponse({ ok: true, ...result });
     }

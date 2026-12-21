@@ -5,15 +5,16 @@ export interface LegalSection {
 
 export const LEGAL_EFFECTIVE_DATE = 'December 21, 2026';
 export const SUPPORT_EMAIL = 'support@fajostech.com';
+export const PRIVACY_POLICY_URL = 'https://sermon-voicenote.vercel.app/privacy.html';
 
 export const PRIVACY_POLICY_SECTIONS: LegalSection[] = [
   {
     heading: '1. Overview',
-    body: 'Sermon Voicenote ("the App"), developed by Fajos Tech, respects your privacy. Your sermon notes, reflections, and recordings are stored locally on your device by default. This Privacy Policy explains what information is processed when you use transcription, optional sign-in, or subscriptions.',
+    body: 'Sermon Voicenote ("the App"), developed by Fajostech / Femi Adeyemi (https://fajostech.com), respects your privacy. Your sermon notes, reflections, and recordings are stored locally on your device by default. This Privacy Policy explains what information is processed when you use transcription, optional sign-in, or subscriptions.',
   },
   {
-    heading: '2. Audio & Transcription Processing',
-    body: 'When you tap Transcribe or Structure Notes, your audio recording or transcript is securely transmitted over HTTPS to our backend service solely to generate your multilingual transcript and structured sermon notes. We do not sell your audio or sermon content, and we do not retain your audio files on our servers after transcription finishes.',
+    heading: '2. Audio, AI & Transcription Processing',
+    body: 'Only after you grant explicit AI processing consent, when you tap Transcribe, Structure Notes, or Ask My Sermons, your audio recording, sermon notes/transcript, or study question is securely transmitted over HTTPS through our backend to our third-party AI provider (OpenAI) solely to generate your multilingual transcript, structured sermon notes, and study responses. We do not sell your content, we do not retain audio files on our servers after transcription finishes, and you may revoke AI processing consent anytime in Preferences.',
   },
   {
     heading: '3. Optional Account & Profile Cloud Sync',
@@ -29,14 +30,14 @@ export const PRIVACY_POLICY_SECTIONS: LegalSection[] = [
   },
   {
     heading: '6. Contact',
-    body: `If you have questions about this Privacy Policy, email us at ${SUPPORT_EMAIL}.`,
+    body: `If you have questions about this Privacy Policy, email Fajostech / Femi Adeyemi at ${SUPPORT_EMAIL} or visit https://fajostech.com.`,
   },
 ];
 
 export const TERMS_OF_USE_SECTIONS: LegalSection[] = [
   {
     heading: '1. Acceptance of Terms',
-    body: 'By downloading or using Sermon Voicenote, you agree to these Terms of Use. If you do not agree, please discontinue use of the App.',
+    body: 'By downloading or using Sermon Voicenote, developed by Fajostech / Femi Adeyemi (https://fajostech.com), you agree to these Terms of Use. If you do not agree, please discontinue use of the App.',
   },
   {
     heading: '2. Subscriptions & Auto-Renewal',
@@ -56,6 +57,6 @@ export const TERMS_OF_USE_SECTIONS: LegalSection[] = [
   },
   {
     heading: '6. Contact & Support',
-    body: `For billing help, purchase restoration issues, or legal inquiries, contact ${SUPPORT_EMAIL}.`,
+    body: `For billing help, purchase restoration issues, or legal inquiries, contact Fajostech / Femi Adeyemi at ${SUPPORT_EMAIL} or visit https://fajostech.com.`,
   },
 ];

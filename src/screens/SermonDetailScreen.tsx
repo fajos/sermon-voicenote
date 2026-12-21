@@ -11,16 +11,21 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { AiConsentModal } from '../components/AiConsentModal';
+import { AskSermonsModal } from '../components/AskSermonsModal';
 import { AudioPlayerBar } from '../components/AudioPlayerBar';
+import { BibleVerseModal } from '../components/BibleVerseModal';
 import { ExportModal } from '../components/ExportModal';
 import { LanguagePicker } from '../components/LanguagePicker';
+import { QuoteCardModal } from '../components/QuoteCardModal';
 import { formatLanguageProfileLabel } from '../constants/languages';
 import {
   structureSermonTranscript,
   transcribeSermonChunks,
 } from '../services/api';
+import { grantAiConsent, hasAiConsent } from '../storage/aiConsent';
 import { COLORS, RADIUS, SPACING } from '../theme/theme';
-import { AppSettings, SermonNote } from '../types/sermon';
+import { AppSettings, ScriptureReference, SermonNote } from '../types/sermon';
 import { formatDisplayDate } from '../utils/format';
 
 interface SermonDetailScreenProps {
@@ -43,6 +48,17 @@ export function SermonDetailScreen({
   const [activeTab, setActiveTab] = useState<DetailTab>('notes');
   const [editingMeta, setEditingMeta] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [askOpen, setAskOpen] = useState(false);
+  const [pendingConsentAction, setPendingConsentAction] = useState<
+    'transcribe' | 'restructure' | null
+  >(null);
+  const [activeScripture, setActiveScripture] =
+    useState<ScriptureReference | null>(null);
+  const [quoteCardState, setQuoteCardState] = useState<{
+    visible: boolean;
+    quote?: string;
+    sublabel?: string;
+  }>({ visible: false });
 
   const [title, setTitle] = useState(sermon.title);
   const [church, setChurch] = useState(sermon.church);
@@ -102,6 +118,10 @@ export function SermonDetailScreen({
         ? [sermon.audioUri]
         : [];
     if (chunks.length === 0) return;
+    if (!(await hasAiConsent())) {
+      setPendingConsentAction('transcribe');
+      return;
+    }
     setErrorMsg(null);
     try {
       setBusyStage(
@@ -168,6 +188,10 @@ export function SermonDetailScreen({
     const source = transcriptDraft.trim() || sermon.rawTranscript.trim();
     if (!source) {
       setErrorMsg('There is no transcript text to organize yet.');
+      return;
+    }
+    if (!(await hasAiConsent())) {
+      setPendingConsentAction('restructure');
       return;
     }
     setErrorMsg(null);
@@ -243,6 +267,21 @@ export function SermonDetailScreen({
         </TouchableOpacity>
 
         <View style={styles.headerActions}>
+          <TouchableOpacity
+            onPress={() => setAskOpen(true)}
+            style={styles.askBtn}
+            accessibilityLabel="Ask questions about this sermon"
+          >
+            <Ionicons name="chatbubbles-outline" size={16} color={COLORS.primary} />
+            <Text style={styles.askBtnText}>Ask</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setQuoteCardState({ visible: true })}
+            style={styles.iconAction}
+            accessibilityLabel="Create shareable quote card"
+          >
+            <Ionicons name="image-outline" size={21} color={COLORS.ink} />
+          </TouchableOpacity>
           <TouchableOpacity
             onPress={() => setEditingMeta((v) => !v)}
             style={styles.iconAction}
@@ -428,15 +467,26 @@ export function SermonDetailScreen({
                 </Text>
                 <View style={{ gap: SPACING.sm }}>
                   {sermon.scriptures.map((sc, idx) => (
-                    <View key={idx} style={styles.scriptureCard}>
-                      <Text style={styles.scriptureRef}>{sc.reference}</Text>
+                    <TouchableOpacity
+                      key={idx}
+                      style={styles.scriptureCard}
+                      onPress={() => setActiveScripture(sc)}
+                      activeOpacity={0.8}
+                    >
+                      <View style={styles.scriptureTopRow}>
+                        <Text style={styles.scriptureRef}>{sc.reference}</Text>
+                        <View style={styles.readVersePill}>
+                          <Ionicons name="book-outline" size={11} color="#78350F" />
+                          <Text style={styles.readVerseText}>Read</Text>
+                        </View>
+                      </View>
                       {sc.context ? (
                         <Text style={styles.scriptureCtx}>{sc.context}</Text>
                       ) : null}
                       {sc.quote ? (
                         <Text style={styles.scriptureQuote}>“{sc.quote}”</Text>
                       ) : null}
-                    </View>
+                    </TouchableOpacity>
                   ))}
                 </View>
               </View>
@@ -534,7 +584,49 @@ export function SermonDetailScreen({
       <ExportModal
         visible={exportOpen}
         sermon={sermon}
+        onOpenQuoteCard={() => setQuoteCardState({ visible: true })}
         onClose={() => setExportOpen(false)}
+      />
+
+      <BibleVerseModal
+        scripture={activeScripture}
+        onClose={() => setActiveScripture(null)}
+        onCreateQuoteCard={(text, sublabel) =>
+          setQuoteCardState({ visible: true, quote: text, sublabel })
+        }
+      />
+
+      <QuoteCardModal
+        visible={quoteCardState.visible}
+        sermon={sermon}
+        initialQuote={quoteCardState.quote}
+        initialSublabel={quoteCardState.sublabel}
+        onClose={() => setQuoteCardState({ visible: false })}
+      />
+
+      <AskSermonsModal
+        visible={askOpen}
+        mode="single"
+        sermon={sermon}
+        onClose={() => setAskOpen(false)}
+        onCreateQuoteCard={(text, sublabel) =>
+          setQuoteCardState({ visible: true, quote: text, sublabel })
+        }
+      />
+
+      <AiConsentModal
+        visible={Boolean(pendingConsentAction)}
+        onAccept={async () => {
+          const action = pendingConsentAction;
+          setPendingConsentAction(null);
+          await grantAiConsent();
+          if (action === 'transcribe') {
+            void handleTranscribeFromAudio();
+          } else if (action === 'restructure') {
+            void handleRestructureTranscript();
+          }
+        }}
+        onDecline={() => setPendingConsentAction(null)}
       />
     </View>
   );
@@ -562,6 +654,22 @@ const styles = StyleSheet.create({
   },
   iconAction: {
     padding: 6,
+  },
+  askBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: COLORS.surfaceWarm,
+    borderWidth: 1,
+    borderColor: '#E5D5CA',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: RADIUS.full,
+  },
+  askBtnText: {
+    color: COLORS.primary,
+    fontSize: 13,
+    fontWeight: '700',
   },
   shareBtn: {
     flexDirection: 'row',
@@ -783,6 +891,27 @@ const styles = StyleSheet.create({
   scriptureRef: {
     fontSize: 14,
     fontWeight: '800',
+    color: '#78350F',
+    flex: 1,
+  },
+  scriptureTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  readVersePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(180, 83, 9, 0.14)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: RADIUS.full,
+  },
+  readVerseText: {
+    fontSize: 11,
+    fontWeight: '700',
     color: '#78350F',
   },
   scriptureCtx: {

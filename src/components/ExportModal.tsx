@@ -2,13 +2,17 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
+  Share,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
+import { publishSharedSermonLink } from '../services/api';
 import {
   copySermonToClipboard,
   exportSermonMarkdown,
@@ -21,12 +25,43 @@ import { SermonNote } from '../types/sermon';
 interface ExportModalProps {
   visible: boolean;
   sermon: SermonNote;
+  onOpenQuoteCard?: () => void;
   onClose: () => void;
 }
 
-export function ExportModal({ visible, sermon, onClose }: ExportModalProps) {
+export function ExportModal({
+  visible,
+  sermon,
+  onOpenQuoteCard,
+  onClose,
+}: ExportModalProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
+
+  const handlePublishLink = async () => {
+    setBusyAction('link');
+    setFeedback(null);
+    try {
+      const { url } = await publishSharedSermonLink(sermon);
+      setPublishedUrl(url);
+      await Clipboard.setStringAsync(url);
+      if (Platform.OS !== 'web') {
+        await Share.share({
+          title: sermon.title,
+          message: `${sermon.title}\nRead the sermon notes: ${url}`,
+          url,
+        });
+      }
+      setFeedback(`Share link copied: ${url}`);
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : 'Unable to create share link.'
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
 
   const runAction = async (key: string, fn: () => Promise<void>, doneMsg: string) => {
     setBusyAction(key);
@@ -62,6 +97,31 @@ export function ExportModal({ visible, sermon, onClose }: ExportModalProps) {
           </Text>
 
           <View style={styles.options}>
+            <ExportRow
+              icon="link-outline"
+              iconColor={COLORS.badgeLangText}
+              title="Shareable Church Link"
+              subtitle={
+                publishedUrl
+                  ? publishedUrl
+                  : 'Create a read-only web link to share with your whole congregation'
+              }
+              loading={busyAction === 'link'}
+              onPress={handlePublishLink}
+            />
+            {onOpenQuoteCard ? (
+              <ExportRow
+                icon="image-outline"
+                iconColor={COLORS.gold}
+                title="Create Quote Card"
+                subtitle="Branded graphic for WhatsApp Status & Instagram Stories"
+                loading={false}
+                onPress={() => {
+                  onClose();
+                  onOpenQuoteCard();
+                }}
+              />
+            ) : null}
             <ExportRow
               icon="logo-whatsapp"
               iconColor="#15803D"

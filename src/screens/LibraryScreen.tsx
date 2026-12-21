@@ -12,6 +12,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 
 const appLogo = require('../../assets/icon.png');
+import { AskSermonsModal } from '../components/AskSermonsModal';
 import { formatLanguageProfileLabel } from '../constants/languages';
 import { UserQuota } from '../services/api';
 import {
@@ -54,6 +55,7 @@ export function LibraryScreen({
   });
   const [showFilters, setShowFilters] = useState(false);
   const [facetTab, setFacetTab] = useState<FacetTab>('church');
+  const [askLibraryOpen, setAskLibraryOpen] = useState(false);
 
   const facets = useMemo(() => extractOrganizationFacets(sermons), [sermons]);
   const filtered = useMemo(
@@ -235,6 +237,26 @@ export function LibraryScreen({
           </TouchableOpacity>
         </View>
 
+        {sermons.length > 0 ? (
+          <TouchableOpacity
+            style={styles.askLibraryBar}
+            onPress={() => setAskLibraryOpen(true)}
+            activeOpacity={0.82}
+          >
+            <View style={styles.askLibraryIcon}>
+              <Ionicons name="chatbubbles" size={16} color={COLORS.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.askLibraryTitle}>Ask My Sermons</Text>
+              <Text style={styles.askLibrarySub} numberOfLines={1}>
+                Chat across all {sermons.length} saved{' '}
+                {sermons.length === 1 ? 'sermon' : 'sermons'} — find verses, themes & study questions
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={COLORS.primary} />
+          </TouchableOpacity>
+        ) : null}
+
         {showFilters ? (
           <View style={styles.filterPanel}>
             <View style={styles.facetTabs}>
@@ -383,6 +405,13 @@ export function LibraryScreen({
           <Text style={styles.fabText}>Record Sermon</Text>
         </TouchableOpacity>
       </View>
+
+      <AskSermonsModal
+        visible={askLibraryOpen}
+        mode="library"
+        sermons={sermons}
+        onClose={() => setAskLibraryOpen(false)}
+      />
     </View>
   );
 }
@@ -730,5 +759,35 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 15,
     fontWeight: '700',
+  },
+  askLibraryBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: SPACING.sm,
+    backgroundColor: COLORS.surfaceWarm,
+    borderWidth: 1,
+    borderColor: '#E5D5CA',
+    borderRadius: RADIUS.lg,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  askLibraryIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: COLORS.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  askLibraryTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  askLibrarySub: {
+    fontSize: 11,
+    color: COLORS.inkSecondary,
+    marginTop: 1,
   },
 });

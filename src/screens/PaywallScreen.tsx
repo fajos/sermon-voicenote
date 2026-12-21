@@ -15,9 +15,11 @@ import { Ionicons } from '@expo/vector-icons';
 import { RemoteSystemConfig, UserQuota } from '../services/api';
 import {
   CREDIT_PACK_PRODUCTS,
+  LocalStoreSubscription,
   PaywallProduct,
   PlanProductId,
   SUBSCRIPTION_PRODUCTS,
+  fetchLocalStoreSubscription,
   fetchStorePriceMap,
   purchaseProduct,
   restorePurchases,
@@ -57,6 +59,7 @@ export function PaywallScreen({
 }: PaywallScreenProps) {
   const [guestEmail, setGuestEmail] = useState('');
   const [storePrices, setStorePrices] = useState<Record<string, string>>({});
+  const [localSub, setLocalSub] = useState<LocalStoreSubscription | null>(null);
   const [purchasingId, setPurchasingId] = useState<PlanProductId | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ text: string; isError: boolean } | null>(
@@ -65,11 +68,11 @@ export function PaywallScreen({
 
   useEffect(() => {
     let active = true;
-    fetchStorePriceMap()
-      .then((prices) => {
-        if (active && Object.keys(prices).length > 0) {
-          setStorePrices(prices);
-        }
+    Promise.all([fetchStorePriceMap(), fetchLocalStoreSubscription()])
+      .then(([prices, storeSub]) => {
+        if (!active) return;
+        if (Object.keys(prices).length > 0) setStorePrices(prices);
+        if (storeSub) setLocalSub(storeSub);
       })
       .catch(() => {});
     return () => {
@@ -144,6 +147,59 @@ export function PaywallScreen({
   });
 
   const isBusy = Boolean(purchasingId) || restoring;
+
+  // Merge cloud quota with local StoreKit/RevenueCat subscription state so
+  // even pre-update or unsigned-in subscriptions reflect immediately.
+  const effectiveExpiresAt =
+    quota?.subscriptionExpiresAt || localSub?.expiresAt || null;
+  const effectiveCanceled =
+    quota?.subscriptionCanceled ?? localSub?.canceled ?? false;
+  const isSubExpired = Boolean(
+    effectiveExpiresAt &&
+      new Date(effectiveExpiresAt).getTime() <= Date.now()
+  );
+  const hasActiveSub = Boolean(
+    ((quota && quota.plan !== 'free') || localSub?.activeProductId) &&
+      !effectiveCanceled &&
+      !isSubExpired
+  );
+  const activeSubId = hasActiveSub
+    ? quota?.subscriptionProductId ||
+      localSub?.activeProductId ||
+      (quota?.plan === 'church' ? 'church_monthly' : 'pro_monthly')
+    : null;
+  const isActiveYearly = activeSubId === 'pro_yearly';
+  const isActiveMonthly =
+    activeSubId === 'pro_monthly' || activeSubId === 'church_monthly';
+
+  const getSubscriptionLockState = (
+    productId: PlanProductId
+  ): { disabled: boolean; buttonLabel?: string } => {
+    if (!hasActiveSub) return { disabled: false };
+
+    if (isActiveYearly) {
+      // Yearly active -> lock yearly AND both monthlies until canceled
+      return {
+        disabled: true,
+        buttonLabel:
+          productId === 'pro_yearly' ? 'Current Active Plan' : 'Included in Yearly Plan',
+      };
+    }
+
+    if (isActiveMonthly) {
+      // Monthly active -> lock both monthlies, allow upgrading to Yearly
+      if (productId === 'pro_yearly') {
+        return { disabled: false, buttonLabel: 'Upgrade to Yearly' };
+      }
+      return {
+        disabled: true,
+        buttonLabel:
+          productId === activeSubId ? 'Current Active Plan' : 'Monthly Plan Active',
+      };
+    }
+
+    return { disabled: false };
+  };
 
   const handleDirectPurchase = async (product: PaywallProduct) => {
     setPurchasingId(product.id);
@@ -279,29 +335,46 @@ export function PaywallScreen({
           {subscriptions.map((product) => {
             const loadingThis = purchasingId === product.id;
             const isFeatured = product.id === 'pro_yearly';
+            const lock = getSubscriptionLockState(product.id);
+            const cardDisabled = isBusy || lock.disabled;
             return (
               <TouchableOpacity
                 key={product.id}
                 style={[
                   styles.planCard,
-                  isFeatured && styles.planCardFeatured,
-                  isBusy && !loadingThis && styles.btnDisabled,
+                  isFeatured && !lock.disabled && styles.planCardFeatured,
+                  lock.disabled && styles.planCardLocked,
+                  isBusy && !loadingThis && !lock.disabled && styles.btnDisabled,
                 ]}
                 onPress={() => handleDirectPurchase(product)}
-                disabled={isBusy}
+                disabled={cardDisabled}
                 activeOpacity={0.82}
               >
                 <View style={styles.planTopRow}>
                   <View style={styles.planNameRow}>
-                    <Text style={styles.planName}>{product.name}</Text>
-                    {product.highlight ? (
+                    <Text
+                      style={[
+                        styles.planName,
+                        lock.disabled && styles.lockedText,
+                      ]}
+                    >
+                      {product.name}
+                    </Text>
+                    {product.highlight && !lock.disabled ? (
                       <View style={styles.saveBadge}>
                         <Text style={styles.saveBadgeText}>{product.highlight}</Text>
                       </View>
                     ) : null}
                   </View>
                   <View style={styles.priceWrap}>
-                    <Text style={styles.planPrice}>{product.priceLabel}</Text>
+                    <Text
+                      style={[
+                        styles.planPrice,
+                        lock.disabled && styles.lockedText,
+                      ]}
+                    >
+                      {product.priceLabel}
+                    </Text>
                     <Text style={styles.planPeriod}>{product.periodLabel}</Text>
                   </View>
                 </View>
@@ -311,7 +384,11 @@ export function PaywallScreen({
                 <View
                   style={[
                     styles.cardActionBtn,
-                    isFeatured ? styles.cardActionBtnPrimary : styles.cardActionBtnOutline,
+                    lock.disabled
+                      ? styles.cardActionBtnLocked
+                      : isFeatured
+                      ? styles.cardActionBtnPrimary
+                      : styles.cardActionBtnOutline,
                   ]}
                 >
                   {loadingThis ? (
@@ -323,12 +400,18 @@ export function PaywallScreen({
                     <Text
                       style={[
                         styles.cardActionText,
-                        isFeatured
+                        lock.disabled
+                          ? styles.cardActionTextLocked
+                          : isFeatured
                           ? styles.cardActionTextPrimary
                           : styles.cardActionTextOutline,
                       ]}
                     >
-                      Subscribe · {product.priceLabel} {product.periodLabel}
+                      {lock.disabled
+                        ? lock.buttonLabel
+                        : lock.buttonLabel
+                        ? `${lock.buttonLabel} · ${product.priceLabel} ${product.periodLabel}`
+                        : `Subscribe · ${product.priceLabel} ${product.periodLabel}`}
                     </Text>
                   )}
                 </View>
@@ -642,6 +725,20 @@ const styles = StyleSheet.create({
   },
   cardActionTextOutline: {
     color: COLORS.primary,
+  },
+  planCardLocked: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderColor: COLORS.border,
+    opacity: 0.72,
+  },
+  lockedText: {
+    color: COLORS.inkMuted,
+  },
+  cardActionBtnLocked: {
+    backgroundColor: COLORS.border,
+  },
+  cardActionTextLocked: {
+    color: COLORS.inkSecondary,
   },
   packRow: {
     flexDirection: 'row',

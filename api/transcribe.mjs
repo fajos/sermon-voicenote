@@ -1,5 +1,5 @@
 import {
-  authenticateRequest,
+  authenticateRequestOrAnonymousBuyer,
   deductUserMinutes,
   getOrCreateUserQuota,
   getSystemConfig,
@@ -98,7 +98,7 @@ export async function POST(request) {
   let authedUser = null;
   if (isFirebaseAdminConfigured()) {
     try {
-      authedUser = await authenticateRequest(request);
+      authedUser = await authenticateRequestOrAnonymousBuyer(request);
       const quota = await getOrCreateUserQuota(authedUser.uid, authedUser.email);
       if (quota.remainingMinutes <= 0) {
         return jsonResponse(

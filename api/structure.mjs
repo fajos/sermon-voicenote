@@ -1,5 +1,5 @@
 import {
-  authenticateRequest,
+  authenticateRequestOrAnonymousBuyer,
   getSystemConfig,
   isFirebaseAdminConfigured,
 } from './_lib/firebaseAdmin.mjs';
@@ -42,7 +42,7 @@ export async function POST(request) {
 
   if (isFirebaseAdminConfigured()) {
     try {
-      await authenticateRequest(request);
+      await authenticateRequestOrAnonymousBuyer(request);
     } catch (err) {
       const status = err && typeof err.status === 'number' ? err.status : 401;
       return jsonResponse(
