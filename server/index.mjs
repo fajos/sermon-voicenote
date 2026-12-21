@@ -98,12 +98,11 @@ app.post('/api/transcribe', upload.single('file'), async (req, res) => {
 
     const data = await upstream.json();
     const transcript = (data.text || '').trim();
-    if (!transcript) {
-      res.status(502).json({ error: 'Transcription returned empty text.' });
-      return;
-    }
-
-    res.json({ transcript });
+    res.json({
+      transcript,
+      empty: !transcript,
+      bytes: req.file.buffer.byteLength,
+    });
   } catch (err) {
     res.status(500).json({
       error:

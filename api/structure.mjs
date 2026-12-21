@@ -1,4 +1,8 @@
 import {
+  authenticateRequest,
+  isFirebaseAdminConfigured,
+} from './_lib/firebaseAdmin.mjs';
+import {
   OPENAI_BASE_URL,
   buildStructuringSystemPrompt,
   jsonResponse,
@@ -21,6 +25,18 @@ export async function POST(request) {
       },
       503
     );
+  }
+
+  if (isFirebaseAdminConfigured()) {
+    try {
+      await authenticateRequest(request);
+    } catch (err) {
+      const status = err && typeof err.status === 'number' ? err.status : 401;
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : 'Authentication required.' },
+        status
+      );
+    }
   }
 
   try {

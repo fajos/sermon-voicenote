@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
+import { loadWebAudioBlob } from '../storage/webAudioStore';
 import { COLORS, RADIUS, SPACING } from '../theme/theme';
 import { formatDuration } from '../utils/format';
 
@@ -11,9 +12,41 @@ interface AudioPlayerBarProps {
 }
 
 const SPEED_OPTIONS = [1.0, 1.25, 1.5, 2.0];
+const IDB_PREFIX = 'idb-audio://';
 
 export function AudioPlayerBar({ uri, fallbackDurationSec = 0 }: AudioPlayerBarProps) {
-  const player = useAudioPlayer(uri);
+  const [playableUri, setPlayableUri] = useState<string | null>(
+    uri.startsWith(IDB_PREFIX) ? null : uri
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+
+    if (Platform.OS === 'web' && uri.startsWith(IDB_PREFIX)) {
+      const id = uri.slice(IDB_PREFIX.length);
+      loadWebAudioBlob(id)
+        .then((blob) => {
+          if (cancelled || !blob) return;
+          objectUrl = URL.createObjectURL(blob);
+          setPlayableUri(objectUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setPlayableUri(null);
+        });
+    } else {
+      setPlayableUri(uri);
+    }
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [uri]);
+
+  const player = useAudioPlayer(playableUri);
   const status = useAudioPlayerStatus(player);
   const [speedIndex, setSpeedIndex] = useState(0);
 
@@ -22,6 +55,7 @@ export function AudioPlayerBar({ uri, fallbackDurationSec = 0 }: AudioPlayerBarP
   const progress = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
   const togglePlay = () => {
+    if (!playableUri) return;
     if (status.playing) {
       player.pause();
     } else {
@@ -33,6 +67,7 @@ export function AudioPlayerBar({ uri, fallbackDurationSec = 0 }: AudioPlayerBarP
   };
 
   const skipBy = (deltaSec: number) => {
+    if (!playableUri) return;
     const next = Math.max(0, Math.min(duration || currentTime + deltaSec, currentTime + deltaSec));
     player.seekTo(next);
   };

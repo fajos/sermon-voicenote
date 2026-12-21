@@ -6,6 +6,7 @@ import {
   useAudioRecorder,
   useAudioRecorderState,
 } from 'expo-audio';
+import { persistRecordedAudioUri } from '../services/audioPersist';
 
 /**
  * Automatically rotate recording into 3-minute chunks (~1.5-2.5 MB each).
@@ -62,7 +63,8 @@ export function useSermonRecorder() {
       await recorder.stop();
       const finishedUri = recorder.uri;
       if (finishedUri && chunksRef.current[chunksRef.current.length - 1] !== finishedUri) {
-        chunksRef.current.push(finishedUri);
+        const persisted = await persistRecordedAudioUri(finishedUri);
+        chunksRef.current.push(persisted);
         setCompletedChunkCount(chunksRef.current.length);
       }
       segmentElapsedRef.current = 0;
@@ -178,7 +180,8 @@ export function useSermonRecorder() {
 
       const finalUri = recorder.uri;
       if (finalUri && chunksRef.current[chunksRef.current.length - 1] !== finalUri) {
-        chunksRef.current.push(finalUri);
+        const persisted = await persistRecordedAudioUri(finalUri);
+        chunksRef.current.push(persisted);
       }
 
       const allChunks = [...chunksRef.current];

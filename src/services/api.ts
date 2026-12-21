@@ -5,6 +5,8 @@ import {
   LanguageProfileId,
   StructuredSermonOutput,
 } from '../types/sermon';
+import { appendAudioToFormData } from './audioUpload';
+import { getCurrentIdToken } from './firebase';
 
 const DEFAULT_PRODUCTION_API_URL = 'https://sermon-voicenote.vercel.app';
 
@@ -29,14 +31,24 @@ function getApiBaseUrl(): string {
 
 const API_BASE_URL = getApiBaseUrl();
 
-function guessAudioMeta(uri: string): { filename: string; mimeType: string } {
-  const lower = uri.toLowerCase();
-  if (lower.endsWith('.webm')) return { filename: 'sermon.webm', mimeType: 'audio/webm' };
-  if (lower.endsWith('.wav')) return { filename: 'sermon.wav', mimeType: 'audio/wav' };
-  if (lower.endsWith('.mp3')) return { filename: 'sermon.mp3', mimeType: 'audio/mpeg' };
-  if (lower.endsWith('.ogg')) return { filename: 'sermon.ogg', mimeType: 'audio/ogg' };
-  if (lower.endsWith('.caf')) return { filename: 'sermon.m4a', mimeType: 'audio/m4a' };
-  return { filename: 'sermon.m4a', mimeType: 'audio/mp4' };
+export interface UserQuota {
+  uid: string;
+  email: string;
+  plan: 'free' | 'pro' | 'church' | string;
+  monthlyMinutes: number;
+  topupMinutes: number;
+  remainingMinutes: number;
+  totalMinutesUsed: number;
+}
+
+export interface AccountStatusResponse {
+  authEnabled: boolean;
+  quota: UserQuota | null;
+}
+
+async function getAuthHeaders(): Promise<Record<string, string>> {
+  const token = await getCurrentIdToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 async function parseErrorResponse(response: Response): Promise<string> {
@@ -49,36 +61,39 @@ async function parseErrorResponse(response: Response): Promise<string> {
   return `Unable to reach Sermon Voicenote service (${response.status}).`;
 }
 
+export async function fetchAccountStatus(): Promise<AccountStatusResponse> {
+  const headers = await getAuthHeaders();
+  const response = await fetch(`${API_BASE_URL}/api/account`, {
+    method: 'GET',
+    headers,
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      return { authEnabled: true, quota: null };
+    }
+    throw new Error(await parseErrorResponse(response));
+  }
+
+  return (await response.json()) as AccountStatusResponse;
+}
+
+export interface TranscribeChunkResult {
+  transcript: string;
+  empty: boolean;
+  bytes: number;
+  quota?: UserQuota | null;
+}
+
 export async function transcribeSermonAudio(params: {
   audioUri: string;
   languageProfile: LanguageProfileId;
   previousContext?: string;
-}): Promise<string> {
+}): Promise<TranscribeChunkResult> {
   const { audioUri, languageProfile, previousContext } = params;
   const { primary, secondary } = parseLanguageProfile(languageProfile);
   const formData = new FormData();
-
-  if (Platform.OS === 'web') {
-    const audioRes = await fetch(audioUri);
-    const blob = await audioRes.blob();
-    const mime = blob.type || 'audio/webm';
-    const ext =
-      mime.includes('mp4') || mime.includes('m4a')
-        ? 'm4a'
-        : mime.includes('wav')
-        ? 'wav'
-        : mime.includes('mpeg')
-        ? 'mp3'
-        : 'webm';
-    formData.append('file', blob, `sermon.${ext}`);
-  } else {
-    const { filename, mimeType } = guessAudioMeta(audioUri);
-    formData.append('file', {
-      uri: audioUri,
-      name: filename,
-      type: mimeType,
-    } as unknown as Blob);
-  }
+  await appendAudioToFormData(formData, audioUri);
 
   formData.append('primaryLabel', primary.name);
   if (secondary) {
@@ -91,10 +106,12 @@ export async function transcribeSermonAudio(params: {
     formData.append('previousContext', previousContext.trim().slice(-240));
   }
 
+  const authHeaders = await getAuthHeaders();
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}/api/transcribe`, {
       method: 'POST',
+      headers: authHeaders,
       body: formData,
     });
   } catch (err) {
@@ -108,12 +125,19 @@ export async function transcribeSermonAudio(params: {
     throw new Error(await parseErrorResponse(response));
   }
 
-  const data = (await response.json()) as { transcript?: string };
+  const data = (await response.json()) as {
+    transcript?: string;
+    empty?: boolean;
+    bytes?: number;
+    quota?: UserQuota | null;
+  };
   const transcript = (data.transcript ?? '').trim();
-  if (!transcript) {
-    throw new Error('Transcription completed with empty text.');
-  }
-  return transcript;
+  return {
+    transcript,
+    empty: Boolean(data.empty) || !transcript,
+    bytes: typeof data.bytes === 'number' ? data.bytes : 0,
+    quota: data.quota ?? null,
+  };
 }
 
 /**
@@ -125,8 +149,9 @@ export async function transcribeSermonChunks(params: {
   audioUris: string[];
   languageProfile: LanguageProfileId;
   onProgress?: (currentChunk: number, totalChunks: number) => void;
+  onQuotaUpdate?: (quota: UserQuota) => void;
 }): Promise<string> {
-  const { audioUris, languageProfile, onProgress } = params;
+  const { audioUris, languageProfile, onProgress, onQuotaUpdate } = params;
   const validUris = audioUris.filter(Boolean);
   if (validUris.length === 0) {
     throw new Error('No audio recording found to transcribe.');
@@ -134,19 +159,34 @@ export async function transcribeSermonChunks(params: {
 
   const transcripts: string[] = [];
   let previousContext = '';
+  let totalBytes = 0;
 
   for (let i = 0; i < validUris.length; i += 1) {
     onProgress?.(i + 1, validUris.length);
-    const segmentText = await transcribeSermonAudio({
+    const result = await transcribeSermonAudio({
       audioUri: validUris[i],
       languageProfile,
       previousContext,
     });
-    transcripts.push(segmentText);
-    previousContext = segmentText.slice(-240);
+    if (result.quota) {
+      onQuotaUpdate?.(result.quota);
+    }
+    totalBytes += result.bytes;
+    if (result.transcript) {
+      transcripts.push(result.transcript);
+      previousContext = result.transcript.slice(-240);
+    }
   }
 
-  return transcripts.join('\n\n').trim();
+  const combined = transcripts.join('\n\n').trim();
+  if (!combined) {
+    const kb = Math.round(totalBytes / 1024);
+    throw new Error(
+      `No speech was detected in the recording (${kb} KB uploaded). Play back the audio preview above to verify your microphone captured clear sound.`
+    );
+  }
+
+  return combined;
 }
 
 export async function structureSermonTranscript(params: {
@@ -162,6 +202,7 @@ export async function structureSermonTranscript(params: {
 }): Promise<StructuredSermonOutput> {
   const { rawTranscript, languageProfile, metadata, settings } = params;
   const { primary, secondary } = parseLanguageProfile(languageProfile);
+  const authHeaders = await getAuthHeaders();
 
   let response: Response;
   try {
@@ -169,6 +210,7 @@ export async function structureSermonTranscript(params: {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify({
         rawTranscript,

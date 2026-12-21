@@ -13,9 +13,11 @@ import { AudioPlayerBar } from '../components/AudioPlayerBar';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { useSermonRecorder } from '../hooks/useSermonRecorder';
 import {
+  UserQuota,
   structureSermonTranscript,
   transcribeSermonChunks,
 } from '../services/api';
+import { pickAndPrepareAudioFile } from '../services/audioImport';
 import { createId, saveSermon } from '../storage/database';
 import { COLORS, RADIUS, SPACING } from '../theme/theme';
 import {
@@ -28,14 +30,16 @@ import { formatDuration } from '../utils/format';
 interface RecordScreenProps {
   settings: AppSettings;
   onCreated: (sermon: SermonNote) => void;
+  onQuotaUpdate?: (quota: UserQuota) => void;
   onBack: () => void;
 }
 
-type CaptureMode = 'voice' | 'paste';
+type CaptureMode = 'voice' | 'import' | 'paste';
 
 export function RecordScreen({
   settings,
   onCreated,
+  onQuotaUpdate,
   onBack,
 }: RecordScreenProps) {
   const recorder = useSermonRecorder();
@@ -53,6 +57,9 @@ export function RecordScreen({
   const [recordedUri, setRecordedUri] = useState<string | null>(null);
   const [recordedChunks, setRecordedChunks] = useState<string[]>([]);
   const [recordedDuration, setRecordedDuration] = useState(0);
+  const [importedFileName, setImportedFileName] = useState<string | null>(null);
+  const [importedFileSize, setImportedFileSize] = useState(0);
+  const [importingStatus, setImportingStatus] = useState<string | null>(null);
 
   const [processingStage, setProcessingStage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -64,6 +71,8 @@ export function RecordScreen({
       setRecordedUri(result.uri);
       setRecordedChunks(result.chunks);
       setRecordedDuration(result.durationSec);
+      setImportedFileName(null);
+      setImportedFileSize(0);
     }
   };
 
@@ -71,7 +80,32 @@ export function RecordScreen({
     setRecordedUri(null);
     setRecordedChunks([]);
     setRecordedDuration(0);
+    setImportedFileName(null);
+    setImportedFileSize(0);
     setErrorMsg(null);
+  };
+
+  const handlePickAudioFile = async () => {
+    setErrorMsg(null);
+    try {
+      setImportingStatus('Opening file picker...');
+      const result = await pickAndPrepareAudioFile((status) =>
+        setImportingStatus(status)
+      );
+      setImportingStatus(null);
+      if (!result) return;
+
+      setRecordedUri(result.uri);
+      setRecordedChunks(result.chunks);
+      setRecordedDuration(result.durationSec);
+      setImportedFileName(result.name);
+      setImportedFileSize(result.sizeBytes);
+    } catch (err) {
+      setImportingStatus(null);
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to import audio file.'
+      );
+    }
   };
 
   const buildBaseSermon = (overrides: Partial<SermonNote>): SermonNote => {
@@ -138,6 +172,7 @@ export function RecordScreen({
             setProcessingStage(`Transcribing part ${current} of ${total}...`);
           }
         },
+        onQuotaUpdate,
       });
 
       setProcessingStage('Organizing notes & Bible references...');
@@ -205,6 +240,7 @@ export function RecordScreen({
       const saved = await saveSermon(
         buildBaseSermon({
           audioUri: null,
+          audioChunks: [],
           audioDurationSec: 0,
           title: title.trim() || structured.title,
           rawTranscript: raw,
@@ -237,6 +273,7 @@ export function RecordScreen({
     const saved = await saveSermon(
       buildBaseSermon({
         audioUri: null,
+        audioChunks: [],
         audioDurationSec: 0,
         rawTranscript: raw,
         cleanedTranscript: raw,
@@ -246,13 +283,15 @@ export function RecordScreen({
     onCreated(saved);
   };
 
+  const isBusy = Boolean(processingStage) || Boolean(importingStatus);
+
   return (
     <View style={styles.screen}>
       <View style={styles.header}>
         <TouchableOpacity
           onPress={onBack}
           style={styles.backBtn}
-          disabled={Boolean(processingStage)}
+          disabled={isBusy}
         >
           <Ionicons name="arrow-back" size={22} color={COLORS.ink} />
         </TouchableOpacity>
@@ -265,30 +304,45 @@ export function RecordScreen({
           <TouchableOpacity
             style={[styles.modeTab, mode === 'voice' && styles.modeTabActive]}
             onPress={() => setMode('voice')}
-            disabled={recorder.isRecording || Boolean(processingStage)}
+            disabled={recorder.isRecording || isBusy}
           >
             <Ionicons
               name="mic-outline"
-              size={16}
+              size={15}
               color={mode === 'voice' ? COLORS.white : COLORS.inkSecondary}
             />
             <Text style={[styles.modeTabText, mode === 'voice' && styles.modeTabTextActive]}>
-              Voice Recording
+              Record
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.modeTab, mode === 'import' && styles.modeTabActive]}
+            onPress={() => setMode('import')}
+            disabled={recorder.isRecording || isBusy}
+          >
+            <Ionicons
+              name="cloud-upload-outline"
+              size={15}
+              color={mode === 'import' ? COLORS.white : COLORS.inkSecondary}
+            />
+            <Text style={[styles.modeTabText, mode === 'import' && styles.modeTabTextActive]}>
+              Import Audio
             </Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             style={[styles.modeTab, mode === 'paste' && styles.modeTabActive]}
             onPress={() => setMode('paste')}
-            disabled={recorder.isRecording || Boolean(processingStage)}
+            disabled={recorder.isRecording || isBusy}
           >
             <Ionicons
               name="document-text-outline"
-              size={16}
+              size={15}
               color={mode === 'paste' ? COLORS.white : COLORS.inkSecondary}
             />
             <Text style={[styles.modeTabText, mode === 'paste' && styles.modeTabTextActive]}>
-              Paste Transcript
+              Paste Text
             </Text>
           </TouchableOpacity>
         </View>
@@ -366,7 +420,7 @@ export function RecordScreen({
                   </View>
                   <TouchableOpacity
                     onPress={handleDiscardAudio}
-                    disabled={Boolean(processingStage)}
+                    disabled={isBusy}
                   >
                     <Text style={styles.discardText}>Re-record</Text>
                   </TouchableOpacity>
@@ -378,9 +432,9 @@ export function RecordScreen({
                 />
 
                 <TouchableOpacity
-                  style={[styles.primaryBtn, processingStage && styles.btnDisabled]}
+                  style={[styles.primaryBtn, isBusy && styles.btnDisabled]}
                   onPress={handleTranscribeAndStructure}
-                  disabled={Boolean(processingStage)}
+                  disabled={isBusy}
                 >
                   {processingStage ? (
                     <ActivityIndicator color={COLORS.white} />
@@ -395,7 +449,93 @@ export function RecordScreen({
                 <TouchableOpacity
                   style={styles.outlineBtn}
                   onPress={handleSaveAudioOnly}
-                  disabled={Boolean(processingStage)}
+                  disabled={isBusy}
+                >
+                  <Ionicons name="cloud-offline-outline" size={17} color={COLORS.ink} />
+                  <Text style={styles.outlineBtnText}>Save Audio Only (Transcribe Later)</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        ) : mode === 'import' ? (
+          <View style={styles.recorderCard}>
+            {!recordedUri ? (
+              <View style={styles.importDropZone}>
+                <View style={styles.importIconWrap}>
+                  {importingStatus ? (
+                    <ActivityIndicator size="large" color={COLORS.primary} />
+                  ) : (
+                    <Ionicons
+                      name="musical-notes-outline"
+                      size={32}
+                      color={COLORS.primary}
+                    />
+                  )}
+                </View>
+                <Text style={styles.importTitle}>
+                  {importingStatus || 'Import Recorded Sermon Audio'}
+                </Text>
+                <Text style={styles.importSubtitle}>
+                  Supports MP3, M4A, WAV, OGG, WebM, and voice memos. Long sermons are automatically split into uploadable segments.
+                </Text>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, isBusy && styles.btnDisabled]}
+                  onPress={handlePickAudioFile}
+                  disabled={isBusy}
+                >
+                  <Ionicons name="folder-open-outline" size={18} color={COLORS.white} />
+                  <Text style={styles.primaryBtnText}>Choose Audio File</Text>
+                </TouchableOpacity>
+              </View>
+            ) : (
+              <View style={styles.recordedPreview}>
+                <View style={styles.previewHeader}>
+                  <View style={[styles.previewBadge, { flex: 1, marginRight: SPACING.sm }]}>
+                    <Ionicons name="checkmark-circle" size={16} color={COLORS.success} />
+                    <Text style={styles.previewBadgeText} numberOfLines={1}>
+                      {importedFileName || 'Audio File Ready'}
+                      {importedFileSize > 0
+                        ? ` (${(importedFileSize / (1024 * 1024)).toFixed(1)} MB`
+                        : ''}
+                      {recordedChunks.length > 1
+                        ? ` · ${recordedChunks.length} parts)`
+                        : importedFileSize > 0
+                        ? ')'
+                        : ''}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={handleDiscardAudio}
+                    disabled={isBusy}
+                  >
+                    <Text style={styles.discardText}>Change</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <AudioPlayerBar
+                  uri={recordedUri}
+                  fallbackDurationSec={recordedDuration}
+                />
+
+                <TouchableOpacity
+                  style={[styles.primaryBtn, isBusy && styles.btnDisabled]}
+                  onPress={handleTranscribeAndStructure}
+                  disabled={isBusy}
+                >
+                  {processingStage ? (
+                    <ActivityIndicator color={COLORS.white} />
+                  ) : (
+                    <Ionicons name="sparkles" size={18} color={COLORS.white} />
+                  )}
+                  <Text style={styles.primaryBtnText}>
+                    {processingStage || 'Transcribe & Structure Notes'}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.outlineBtn}
+                  onPress={handleSaveAudioOnly}
+                  disabled={isBusy}
                 >
                   <Ionicons name="cloud-offline-outline" size={17} color={COLORS.ink} />
                   <Text style={styles.outlineBtnText}>Save Audio Only (Transcribe Later)</Text>
@@ -419,10 +559,10 @@ export function RecordScreen({
               style={[
                 styles.primaryBtn,
                 { marginTop: SPACING.md },
-                processingStage && styles.btnDisabled,
+                isBusy && styles.btnDisabled,
               ]}
               onPress={handleStructurePastedText}
-              disabled={Boolean(processingStage)}
+              disabled={isBusy}
             >
               {processingStage ? (
                 <ActivityIndicator color={COLORS.white} />
@@ -436,7 +576,7 @@ export function RecordScreen({
             <TouchableOpacity
               style={styles.outlineBtn}
               onPress={handleSaveRawTranscript}
-              disabled={Boolean(processingStage)}
+              disabled={isBusy}
             >
               <Text style={styles.outlineBtnText}>Save Transcript Without Structuring</Text>
             </TouchableOpacity>
@@ -533,7 +673,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
+    gap: 5,
     paddingVertical: 9,
     borderRadius: RADIUS.sm,
   },
@@ -541,7 +681,7 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.primary,
   },
   modeTabText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
     color: COLORS.inkSecondary,
   },
@@ -586,6 +726,7 @@ const styles = StyleSheet.create({
     color: COLORS.inkMuted,
     marginTop: 4,
     marginBottom: SPACING.xl,
+    textAlign: 'center',
   },
   recordControls: {
     flexDirection: 'row',
@@ -636,11 +777,40 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.success,
+    flexShrink: 1,
   },
   discardText: {
     fontSize: 13,
     fontWeight: '600',
     color: COLORS.danger,
+  },
+  importDropZone: {
+    width: '100%',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    paddingHorizontal: SPACING.sm,
+  },
+  importIconWrap: {
+    width: 64,
+    height: 64,
+    borderRadius: RADIUS.full,
+    backgroundColor: COLORS.primaryLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  importTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: COLORS.ink,
+    textAlign: 'center',
+  },
+  importSubtitle: {
+    fontSize: 12,
+    color: COLORS.inkMuted,
+    textAlign: 'center',
+    lineHeight: 18,
+    marginBottom: SPACING.sm,
   },
   primaryBtn: {
     flexDirection: 'row',

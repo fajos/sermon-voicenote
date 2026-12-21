@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   FlatList,
+  Image,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,7 +10,10 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+
+const appLogo = require('../../assets/icon.png');
 import { formatLanguageProfileLabel } from '../constants/languages';
+import { UserQuota } from '../services/api';
 import {
   extractOrganizationFacets,
   filterSermonsInMemory,
@@ -20,8 +24,11 @@ import { formatDisplayDate, formatDuration } from '../utils/format';
 
 interface LibraryScreenProps {
   sermons: SermonNote[];
+  userEmail: string | null;
+  quota: UserQuota | null;
   onSelectSermon: (sermon: SermonNote) => void;
   onStartRecord: () => void;
+  onOpenAccount: () => void;
   onOpenSettings: () => void;
 }
 
@@ -29,8 +36,11 @@ type FacetTab = 'church' | 'preacher' | 'series' | 'language';
 
 export function LibraryScreen({
   sermons,
+  userEmail,
+  quota,
   onSelectSermon,
   onStartRecord,
+  onOpenAccount,
   onOpenSettings,
 }: LibraryScreenProps) {
   const [filter, setFilter] = useState<SermonFilter>({
@@ -141,19 +151,42 @@ export function LibraryScreen({
   return (
     <View style={styles.screen}>
       <View style={styles.topBar}>
-        <View>
-          <Text style={styles.brandTitle}>Sermon Voicenote</Text>
-          <Text style={styles.brandSub}>
-            Multilingual Voice-to-Text Sermon Journal
-          </Text>
+        <View style={styles.brandRow}>
+          <Image source={appLogo} style={styles.brandLogo} />
+          <View>
+            <Text style={styles.brandTitle}>Sermon Voicenote</Text>
+            <Text style={styles.brandSub}>
+              Multilingual Voice-to-Text Sermon Journal
+            </Text>
+          </View>
         </View>
-        <TouchableOpacity
-          style={styles.settingsBtn}
-          onPress={onOpenSettings}
-          accessibilityLabel="Open preferences"
-        >
-          <Ionicons name="settings-outline" size={22} color={COLORS.ink} />
-        </TouchableOpacity>
+        <View style={styles.topActions}>
+          <TouchableOpacity
+            style={styles.accountPill}
+            onPress={onOpenAccount}
+            accessibilityLabel="Open account and minutes"
+          >
+            <Ionicons
+              name={userEmail ? 'person-circle-outline' : 'log-in-outline'}
+              size={18}
+              color={COLORS.primary}
+            />
+            <Text style={styles.accountPillText}>
+              {quota
+                ? `${Math.round(quota.remainingMinutes)}m`
+                : userEmail
+                ? 'Account'
+                : 'Sign In'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.settingsBtn}
+            onPress={onOpenSettings}
+            accessibilityLabel="Open preferences"
+          >
+            <Ionicons name="settings-outline" size={22} color={COLORS.ink} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       <View style={styles.controlsContainer}>
@@ -382,6 +415,15 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
   },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  brandLogo: {
+    width: 40,
+    height: 40,
+  },
   brandTitle: {
     fontSize: 21,
     fontWeight: '800',
@@ -392,6 +434,27 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: COLORS.inkMuted,
     marginTop: 1,
+  },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  accountPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: RADIUS.full,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: '#F7C9B6',
+  },
+  accountPillText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
   },
   settingsBtn: {
     width: 40,
