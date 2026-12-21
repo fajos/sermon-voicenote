@@ -67,6 +67,39 @@ export async function syncPurchaseUser(uid: string | null): Promise<void> {
   }
 }
 
+export async function fetchStorePriceMap(): Promise<Record<string, string>> {
+  if (!ensureRevenueCatConfigured()) return {};
+  const map: Record<string, string> = {};
+  try {
+    const subIds = SUBSCRIPTION_PRODUCTS.map((p) => p.id);
+    const packIds = CREDIT_PACK_PRODUCTS.map((p) => p.id);
+
+    const [subs, packs, offerings] = await Promise.all([
+      Purchases.getProducts(subIds, PRODUCT_CATEGORY.SUBSCRIPTION).catch(() => []),
+      Purchases.getProducts(packIds, PRODUCT_CATEGORY.NON_SUBSCRIPTION).catch(() => []),
+      Purchases.getOfferings().catch(() => null),
+    ]);
+
+    for (const item of [...subs, ...packs]) {
+      if (item?.identifier && item?.priceString) {
+        map[item.identifier] = item.priceString;
+      }
+    }
+
+    const packages = offerings?.current?.availablePackages ?? [];
+    for (const pkg of packages) {
+      const id = pkg?.product?.identifier;
+      const price = pkg?.product?.priceString;
+      if (id && price && !map[id]) {
+        map[id] = price;
+      }
+    }
+  } catch {
+    // Fallback cleanly to default labels if offline or in Expo Go
+  }
+  return map;
+}
+
 export async function purchaseProduct(
   product: PaywallProduct,
   _options?: PurchaseOptions
@@ -75,7 +108,7 @@ export async function purchaseProduct(
     return {
       ok: false,
       message:
-        'In-app purchases require an EAS development or store build with EXPO_PUBLIC_REVENUECAT_IOS_KEY / EXPO_PUBLIC_REVENUECAT_ANDROID_KEY configured.',
+        'In-app purchases are not available inside Expo Go. Please test purchases in your TestFlight or EAS development build.',
     };
   }
 
@@ -85,11 +118,36 @@ export async function purchaseProduct(
         ? PRODUCT_CATEGORY.NON_SUBSCRIPTION
         : PRODUCT_CATEGORY.SUBSCRIPTION;
 
-    const storeProducts = await Purchases.getProducts([product.id], category);
+    // 1. Try direct store product lookup with category
+    let storeProducts = await Purchases.getProducts([product.id], category).catch(
+      () => []
+    );
+
+    // 2. Fallback: try Offerings packages (handles RevenueCat Test Store & Offerings mapping)
+    if (!storeProducts || storeProducts.length === 0) {
+      const offerings = await Purchases.getOfferings().catch(() => null);
+      const packages = offerings?.current?.availablePackages ?? [];
+      const matchedPkg = packages.find(
+        (pkg) =>
+          pkg?.product?.identifier === product.id ||
+          pkg?.identifier === product.id ||
+          pkg?.product?.identifier?.startsWith(`${product.id}:`)
+      );
+      if (matchedPkg) {
+        await Purchases.purchasePackage(matchedPkg);
+        const status = await fetchAccountStatus().catch(() => null);
+        return {
+          ok: true,
+          message: `${product.name} purchased! Your minutes will reflect shortly.`,
+          quota: status?.quota ?? null,
+        };
+      }
+    }
+
     if (!storeProducts || storeProducts.length === 0) {
       return {
         ok: false,
-        message: `Product "${product.id}" is not yet active in the store. Add it in App Store Connect / Google Play Console and RevenueCat.`,
+        message: `Product "${product.id}" was not returned by the store. Verify it is active in App Store Connect / Google Play and linked in RevenueCat.`,
       };
     }
 

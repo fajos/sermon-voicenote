@@ -370,14 +370,21 @@ export async function getSystemConfig() {
 
   try {
     let doc = await firestoreGet('system_config/app');
-    if (!doc) {
-      // Auto-seed system_config/app in Firestore so you can edit values anytime in Firebase Console
-      const seeded = {
+    const missingKeys = !doc
+      ? Object.keys(DEFAULT_SYSTEM_CONFIG)
+      : Object.keys(DEFAULT_SYSTEM_CONFIG).filter(
+          (k) => doc[k] === undefined
+        );
+
+    if (!doc || missingKeys.length > 0) {
+      // Auto-seed or backfill any newly added config keys without overwriting existing edits
+      const updated = {
         ...DEFAULT_SYSTEM_CONFIG,
+        ...(doc || {}),
         updatedAt: new Date().toISOString(),
       };
-      await firestoreSet('system_config/app', seeded);
-      doc = seeded;
+      await firestoreSet('system_config/app', updated);
+      doc = updated;
     }
 
     const merged = {

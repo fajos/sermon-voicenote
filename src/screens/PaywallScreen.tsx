@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Platform,
   ScrollView,
@@ -17,6 +18,7 @@ import {
   PaywallProduct,
   PlanProductId,
   SUBSCRIPTION_PRODUCTS,
+  fetchStorePriceMap,
   purchaseProduct,
   restorePurchases,
 } from '../services/purchases';
@@ -51,12 +53,27 @@ export function PaywallScreen({
   onOpenSignIn,
   onBack,
 }: PaywallScreenProps) {
-  const [selectedId, setSelectedId] = useState<PlanProductId>('pro_yearly');
   const [guestEmail, setGuestEmail] = useState('');
-  const [busy, setBusy] = useState<'purchase' | 'restore' | null>(null);
+  const [storePrices, setStorePrices] = useState<Record<string, string>>({});
+  const [purchasingId, setPurchasingId] = useState<PlanProductId | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ text: string; isError: boolean } | null>(
     null
   );
+
+  useEffect(() => {
+    let active = true;
+    fetchStorePriceMap()
+      .then((prices) => {
+        if (active && Object.keys(prices).length > 0) {
+          setStorePrices(prices);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const useWebNgn =
     Platform.OS === 'web' &&
@@ -64,8 +81,12 @@ export function PaywallScreen({
 
   const formatNgn = (amount: number) => `₦${Math.round(amount).toLocaleString()}`;
 
-  // Apply live Firestore system_config/app prices (clean NGN on Paystack Web, USD on App Store/Play)
+  // Apply localized App Store / Google Play prices first on native,
+  // clean NGN prices on Paystack Web, and Firestore remote config as fallback.
   const subscriptions: PaywallProduct[] = SUBSCRIPTION_PRODUCTS.map((p) => {
+    if (storePrices[p.id]) {
+      return { ...p, priceLabel: storePrices[p.id] };
+    }
     if (useWebNgn) {
       if (p.id === 'pro_yearly') {
         return { ...p, priceLabel: formatNgn(remoteConfig?.proYearlyNgn ?? 45000) };
@@ -92,6 +113,9 @@ export function PaywallScreen({
   });
 
   const creditPacks: PaywallProduct[] = CREDIT_PACK_PRODUCTS.map((p) => {
+    if (storePrices[p.id]) {
+      return { ...p, priceLabel: storePrices[p.id] };
+    }
     if (useWebNgn) {
       if (p.id === 'pack_5h') {
         return { ...p, priceLabel: formatNgn(remoteConfig?.pack5hNgn ?? 3000) };
@@ -117,53 +141,61 @@ export function PaywallScreen({
     return p;
   });
 
-  const allProducts: PaywallProduct[] = [...subscriptions, ...creditPacks];
-  const selectedProduct =
-    allProducts.find((p) => p.id === selectedId) ?? subscriptions[0];
+  const isBusy = Boolean(purchasingId) || restoring;
 
-  const handleContinue = async () => {
-    setBusy('purchase');
+  const handleDirectPurchase = async (product: PaywallProduct) => {
+    setPurchasingId(product.id);
     setStatusMsg(null);
     try {
-      const res = await purchaseProduct(selectedProduct, {
+      const res = await purchaseProduct(product, {
         email: userEmail || guestEmail.trim(),
       });
       if (res.quota) onQuotaUpdate(res.quota);
       setStatusMsg({ text: res.message, isError: !res.ok });
+      if (Platform.OS !== 'web' && res.message && res.message !== 'Purchase canceled.') {
+        Alert.alert(res.ok ? 'Purchase Complete' : 'Purchase Notice', res.message);
+      }
     } finally {
-      setBusy(null);
+      setPurchasingId(null);
     }
   };
 
   const handleRestore = async () => {
-    setBusy('restore');
+    setRestoring(true);
     setStatusMsg(null);
     try {
       const res = await restorePurchases();
       if (res.quota !== undefined) onQuotaUpdate(res.quota);
       setStatusMsg({ text: res.message, isError: !res.ok });
+      if (Platform.OS !== 'web' && res.message) {
+        Alert.alert(res.ok ? 'Restore Purchases' : 'Restore Notice', res.message);
+      }
     } finally {
-      setBusy(null);
+      setRestoring(false);
     }
   };
 
   return (
     <View style={styles.screen}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={onBack} style={styles.closeBtn} accessibilityLabel="Close paywall">
+        <TouchableOpacity
+          onPress={onBack}
+          style={styles.closeBtn}
+          accessibilityLabel="Close paywall"
+        >
           <Ionicons name="close" size={24} color={COLORS.ink} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Upgrade Sermon Voicenote</Text>
         <TouchableOpacity
           onPress={handleRestore}
-          disabled={Boolean(busy)}
+          disabled={isBusy}
           style={styles.restoreHeaderBtn}
         >
           <Text style={styles.restoreHeaderText}>Restore</Text>
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <View style={styles.hero}>
           <Image source={appLogo} style={styles.heroLogo} />
           <Text style={styles.heroTitle}>Capture Every Word of the Sermon</Text>
@@ -189,68 +221,23 @@ export function PaywallScreen({
           ))}
         </View>
 
-        <Text style={styles.groupHeading}>Subscriptions</Text>
-        <View style={styles.planList}>
-          {subscriptions.map((product) => {
-            const selected = product.id === selectedId;
-            return (
-              <TouchableOpacity
-                key={product.id}
-                style={[styles.planCard, selected && styles.planCardSelected]}
-                onPress={() => setSelectedId(product.id)}
-                activeOpacity={0.85}
-              >
-                <View style={styles.planTopRow}>
-                  <View style={styles.planNameRow}>
-                    <Ionicons
-                      name={selected ? 'radio-button-on' : 'radio-button-off'}
-                      size={20}
-                      color={selected ? COLORS.primary : COLORS.inkMuted}
-                    />
-                    <Text style={styles.planName}>{product.name}</Text>
-                    {product.highlight ? (
-                      <View style={styles.saveBadge}>
-                        <Text style={styles.saveBadgeText}>{product.highlight}</Text>
-                      </View>
-                    ) : null}
-                  </View>
-                  <View style={styles.priceWrap}>
-                    <Text style={styles.planPrice}>{product.priceLabel}</Text>
-                    <Text style={styles.planPeriod}>{product.periodLabel}</Text>
-                  </View>
-                </View>
-                <Text style={styles.planDesc}>{product.description}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        <Text style={styles.groupHeading}>Pay-As-You-Go Credit Packs</Text>
-        <Text style={styles.groupSub}>
-          No subscription required. Credits never expire and work alongside any plan.
-        </Text>
-        <View style={styles.packRow}>
-          {creditPacks.map((pack) => {
-            const selected = pack.id === selectedId;
-            return (
-              <TouchableOpacity
-                key={pack.id}
-                style={[styles.packCard, selected && styles.planCardSelected]}
-                onPress={() => setSelectedId(pack.id)}
-                activeOpacity={0.85}
-              >
-                {pack.highlight ? (
-                  <View style={styles.packBadge}>
-                    <Text style={styles.packBadgeText}>{pack.highlight}</Text>
-                  </View>
-                ) : null}
-                <Text style={styles.packHours}>{pack.name}</Text>
-                <Text style={styles.packPrice}>{pack.priceLabel}</Text>
-                <Text style={styles.packSub}>{pack.description}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+        {Platform.OS === 'web' && !userEmail ? (
+          <View style={styles.emailFieldWrap}>
+            <Text style={styles.emailFieldLabel}>
+              Email for Paystack receipt (no account required)
+            </Text>
+            <TextInput
+              style={styles.emailInput}
+              value={guestEmail}
+              onChangeText={setGuestEmail}
+              placeholder="you@example.com"
+              placeholderTextColor={COLORS.inkMuted}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+        ) : null}
 
         {statusMsg ? (
           <View
@@ -275,48 +262,132 @@ export function PaywallScreen({
           </View>
         ) : null}
 
-        {Platform.OS === 'web' && !userEmail ? (
-          <View style={styles.emailFieldWrap}>
-            <Text style={styles.emailFieldLabel}>
-              Email for Paystack receipt (no account required)
-            </Text>
-            <TextInput
-              style={styles.emailInput}
-              value={guestEmail}
-              onChangeText={setGuestEmail}
-              placeholder="you@example.com"
-              placeholderTextColor={COLORS.inkMuted}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-          </View>
-        ) : null}
+        <Text style={styles.groupHeading}>Subscriptions</Text>
+        <View style={styles.planList}>
+          {subscriptions.map((product) => {
+            const loadingThis = purchasingId === product.id;
+            const isFeatured = product.id === 'pro_yearly';
+            return (
+              <TouchableOpacity
+                key={product.id}
+                style={[
+                  styles.planCard,
+                  isFeatured && styles.planCardFeatured,
+                  isBusy && !loadingThis && styles.btnDisabled,
+                ]}
+                onPress={() => handleDirectPurchase(product)}
+                disabled={isBusy}
+                activeOpacity={0.82}
+              >
+                <View style={styles.planTopRow}>
+                  <View style={styles.planNameRow}>
+                    <Text style={styles.planName}>{product.name}</Text>
+                    {product.highlight ? (
+                      <View style={styles.saveBadge}>
+                        <Text style={styles.saveBadgeText}>{product.highlight}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <View style={styles.priceWrap}>
+                    <Text style={styles.planPrice}>{product.priceLabel}</Text>
+                    <Text style={styles.planPeriod}>{product.periodLabel}</Text>
+                  </View>
+                </View>
 
-        <TouchableOpacity
-          style={[styles.ctaBtn, Boolean(busy) && styles.btnDisabled]}
-          onPress={handleContinue}
-          disabled={Boolean(busy)}
-          activeOpacity={0.85}
-        >
-          {busy === 'purchase' ? (
-            <ActivityIndicator color={COLORS.white} />
-          ) : (
-            <Text style={styles.ctaBtnText}>
-              Continue — {selectedProduct.priceLabel}{' '}
-              {selectedProduct.kind === 'subscription'
-                ? selectedProduct.periodLabel
-                : `(${selectedProduct.name})`}
-            </Text>
-          )}
-        </TouchableOpacity>
+                <Text style={styles.planDesc}>{product.description}</Text>
+
+                <View
+                  style={[
+                    styles.cardActionBtn,
+                    isFeatured ? styles.cardActionBtnPrimary : styles.cardActionBtnOutline,
+                  ]}
+                >
+                  {loadingThis ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={isFeatured ? COLORS.white : COLORS.primary}
+                    />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.cardActionText,
+                        isFeatured
+                          ? styles.cardActionTextPrimary
+                          : styles.cardActionTextOutline,
+                      ]}
+                    >
+                      Subscribe · {product.priceLabel} {product.periodLabel}
+                    </Text>
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <Text style={styles.groupHeading}>Pay-As-You-Go Credit Packs</Text>
+        <Text style={styles.groupSub}>
+          No subscription required. Credits never expire and work alongside any plan.
+        </Text>
+        <View style={styles.packRow}>
+          {creditPacks.map((pack) => {
+            const loadingThis = purchasingId === pack.id;
+            const isPopular = Boolean(pack.highlight);
+            return (
+              <TouchableOpacity
+                key={pack.id}
+                style={[
+                  styles.packCard,
+                  isPopular && styles.planCardFeatured,
+                  isBusy && !loadingThis && styles.btnDisabled,
+                ]}
+                onPress={() => handleDirectPurchase(pack)}
+                disabled={isBusy}
+                activeOpacity={0.82}
+              >
+                {pack.highlight ? (
+                  <View style={styles.packBadge}>
+                    <Text style={styles.packBadgeText}>{pack.highlight}</Text>
+                  </View>
+                ) : null}
+                <Text style={styles.packHours}>{pack.name}</Text>
+                <Text style={styles.packPrice}>{pack.priceLabel}</Text>
+                <Text style={styles.packSub}>{pack.description}</Text>
+                <View
+                  style={[
+                    styles.packBuyPill,
+                    isPopular ? styles.cardActionBtnPrimary : styles.cardActionBtnOutline,
+                  ]}
+                >
+                  {loadingThis ? (
+                    <ActivityIndicator
+                      size="small"
+                      color={isPopular ? COLORS.white : COLORS.primary}
+                    />
+                  ) : (
+                    <Text
+                      style={[
+                        styles.packBuyText,
+                        isPopular
+                          ? styles.cardActionTextPrimary
+                          : styles.cardActionTextOutline,
+                      ]}
+                    >
+                      Buy
+                    </Text>
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
 
         <TouchableOpacity
           style={styles.restoreBtn}
           onPress={handleRestore}
-          disabled={Boolean(busy)}
+          disabled={isBusy}
         >
-          {busy === 'restore' ? (
+          {restoring ? (
             <ActivityIndicator size="small" color={COLORS.primary} />
           ) : (
             <Text style={styles.restoreBtnText}>Restore Purchases</Text>
@@ -445,6 +516,24 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     lineHeight: 19,
   },
+  emailFieldWrap: {
+    gap: 6,
+  },
+  emailFieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.inkSecondary,
+  },
+  emailInput: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.md,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 11,
+    fontSize: 14,
+    color: COLORS.ink,
+  },
   groupHeading: {
     fontSize: 15,
     fontWeight: '800',
@@ -465,9 +554,9 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     borderRadius: RADIUS.lg,
     padding: SPACING.md,
-    gap: 6,
+    gap: 8,
   },
-  planCardSelected: {
+  planCardFeatured: {
     borderColor: COLORS.primary,
     backgroundColor: COLORS.primaryLight,
   },
@@ -516,7 +605,31 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: COLORS.inkSecondary,
     lineHeight: 17,
-    paddingLeft: 28,
+  },
+  cardActionBtn: {
+    borderRadius: RADIUS.md,
+    paddingVertical: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 2,
+  },
+  cardActionBtnPrimary: {
+    backgroundColor: COLORS.primary,
+  },
+  cardActionBtnOutline: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: COLORS.primary,
+  },
+  cardActionText: {
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  cardActionTextPrimary: {
+    color: COLORS.white,
+  },
+  cardActionTextOutline: {
+    color: COLORS.primary,
   },
   packRow: {
     flexDirection: 'row',
@@ -531,7 +644,7 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     paddingHorizontal: SPACING.sm,
     alignItems: 'center',
-    gap: 3,
+    gap: 4,
   },
   packBadge: {
     backgroundColor: COLORS.gold,
@@ -552,13 +665,25 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
   },
   packPrice: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
     color: COLORS.primary,
   },
   packSub: {
     fontSize: 11,
     color: COLORS.inkMuted,
+  },
+  packBuyPill: {
+    marginTop: 6,
+    width: '100%',
+    paddingVertical: 7,
+    borderRadius: RADIUS.sm,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  packBuyText: {
+    fontSize: 12,
+    fontWeight: '800',
   },
   statusBox: {
     flexDirection: 'row',
@@ -582,38 +707,8 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     fontWeight: '600',
   },
-  ctaBtn: {
-    backgroundColor: COLORS.primary,
-    borderRadius: RADIUS.md,
-    paddingVertical: 15,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  emailFieldWrap: {
-    gap: 6,
-  },
-  emailFieldLabel: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: COLORS.inkSecondary,
-  },
-  emailInput: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: 11,
-    fontSize: 14,
-    color: COLORS.ink,
-  },
   btnDisabled: {
-    opacity: 0.7,
-  },
-  ctaBtnText: {
-    color: COLORS.white,
-    fontSize: 15,
-    fontWeight: '800',
+    opacity: 0.6,
   },
   restoreBtn: {
     alignItems: 'center',
