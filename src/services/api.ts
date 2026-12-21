@@ -31,6 +31,13 @@ function getApiBaseUrl(): string {
 
 const API_BASE_URL = getApiBaseUrl();
 
+export interface UserProfile {
+  displayName: string;
+  defaultChurch: string;
+  defaultLanguageProfile: LanguageProfileId;
+  includeTranslations: boolean;
+}
+
 export interface UserQuota {
   uid: string;
   email: string;
@@ -39,11 +46,41 @@ export interface UserQuota {
   topupMinutes: number;
   remainingMinutes: number;
   totalMinutesUsed: number;
+  profile?: UserProfile;
 }
 
 export interface AccountStatusResponse {
   authEnabled: boolean;
   quota: UserQuota | null;
+}
+
+export interface RemoteSystemConfig {
+  freeWelcomeMinutes: number;
+  maintenanceMode: boolean;
+  maintenanceMessage: string;
+  paywallEnabled: boolean;
+  proMonthlyPriceLabel: string;
+  proMonthlyMinutes: number;
+  proYearlyPriceLabel: string;
+  proYearlyMinutes: number;
+  churchMonthlyPriceLabel: string;
+  churchMonthlyMinutes: number;
+  pack5hPriceLabel: string;
+  pack15hPriceLabel: string;
+  pack40hPriceLabel: string;
+  supportEmail: string;
+  minAppVersion: string;
+}
+
+export async function fetchRemoteSystemConfig(): Promise<RemoteSystemConfig | null> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/config`);
+    if (!response.ok) return null;
+    const data = (await response.json()) as { config?: RemoteSystemConfig };
+    return data.config ?? null;
+  } catch {
+    return null;
+  }
 }
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -76,6 +113,45 @@ export async function fetchAccountStatus(): Promise<AccountStatusResponse> {
   }
 
   return (await response.json()) as AccountStatusResponse;
+}
+
+export async function syncUserProfile(
+  profile: Partial<UserProfile>
+): Promise<UserQuota | null> {
+  const authHeaders = await getAuthHeaders();
+  if (!authHeaders.Authorization) return null;
+
+  const response = await fetch(`${API_BASE_URL}/api/account`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ profile }),
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorResponse(response));
+  }
+
+  const data = (await response.json()) as AccountStatusResponse;
+  return data.quota ?? null;
+}
+
+export async function deleteMyAccount(): Promise<void> {
+  const authHeaders = await getAuthHeaders();
+  if (!authHeaders.Authorization) {
+    throw new Error('Please sign in first to delete your account.');
+  }
+
+  const response = await fetch(`${API_BASE_URL}/api/account`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+
+  if (!response.ok) {
+    throw new Error(await parseErrorResponse(response));
+  }
 }
 
 export interface TranscribeChunkResult {

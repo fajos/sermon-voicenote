@@ -28,6 +28,7 @@ interface LibraryScreenProps {
   quota: UserQuota | null;
   onSelectSermon: (sermon: SermonNote) => void;
   onStartRecord: () => void;
+  onOpenPaywall: () => void;
   onOpenAccount: () => void;
   onOpenSettings: () => void;
 }
@@ -40,6 +41,7 @@ export function LibraryScreen({
   quota,
   onSelectSermon,
   onStartRecord,
+  onOpenPaywall,
   onOpenAccount,
   onOpenSettings,
 }: LibraryScreenProps) {
@@ -153,38 +155,43 @@ export function LibraryScreen({
       <View style={styles.topBar}>
         <View style={styles.brandRow}>
           <Image source={appLogo} style={styles.brandLogo} />
-          <View>
-            <Text style={styles.brandTitle}>Sermon Voicenote</Text>
-            <Text style={styles.brandSub}>
-              Multilingual Voice-to-Text Sermon Journal
+          <View style={styles.brandTextWrap}>
+            <Text style={styles.brandTitle} numberOfLines={1}>
+              Sermon Voicenote
+            </Text>
+            <Text style={styles.brandSub} numberOfLines={1}>
+              Multilingual Sermon Journal
             </Text>
           </View>
         </View>
         <View style={styles.topActions}>
           <TouchableOpacity
-            style={styles.accountPill}
+            style={styles.upgradePill}
+            onPress={onOpenPaywall}
+            accessibilityLabel="Upgrade plan or buy hours"
+          >
+            <Ionicons name="sparkles" size={13} color={COLORS.white} />
+            <Text style={styles.upgradePillText}>
+              {quota ? `${Math.round(quota.remainingMinutes)}m` : 'Pro'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.settingsBtn}
             onPress={onOpenAccount}
-            accessibilityLabel="Open account and minutes"
+            accessibilityLabel={userEmail ? 'Open account' : 'Sign in'}
           >
             <Ionicons
               name={userEmail ? 'person-circle-outline' : 'log-in-outline'}
-              size={18}
-              color={COLORS.primary}
+              size={20}
+              color={userEmail ? COLORS.primary : COLORS.ink}
             />
-            <Text style={styles.accountPillText}>
-              {quota
-                ? `${Math.round(quota.remainingMinutes)}m`
-                : userEmail
-                ? 'Account'
-                : 'Sign In'}
-            </Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.settingsBtn}
             onPress={onOpenSettings}
             accessibilityLabel="Open preferences"
           >
-            <Ionicons name="settings-outline" size={22} color={COLORS.ink} />
+            <Ionicons name="settings-outline" size={19} color={COLORS.ink} />
           </TouchableOpacity>
         </View>
       </View>
@@ -408,7 +415,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: SPACING.lg,
+    gap: SPACING.sm,
+    paddingHorizontal: SPACING.md,
     paddingTop: SPACING.md,
     paddingBottom: SPACING.md,
     backgroundColor: COLORS.surface,
@@ -416,49 +424,55 @@ const styles = StyleSheet.create({
     borderBottomColor: COLORS.border,
   },
   brandRow: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.sm,
   },
+  brandTextWrap: {
+    flex: 1,
+    minWidth: 0,
+  },
   brandLogo: {
-    width: 40,
-    height: 40,
+    width: 36,
+    height: 36,
+    flexShrink: 0,
   },
   brandTitle: {
-    fontSize: 21,
+    fontSize: 18,
     fontWeight: '800',
     color: COLORS.ink,
     letterSpacing: -0.3,
   },
   brandSub: {
-    fontSize: 12,
+    fontSize: 11,
     color: COLORS.inkMuted,
     marginTop: 1,
   },
   topActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    flexShrink: 0,
+    gap: 6,
   },
-  accountPill: {
+  upgradePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
     borderRadius: RADIUS.full,
-    backgroundColor: COLORS.primaryLight,
-    borderWidth: 1,
-    borderColor: '#F7C9B6',
+    backgroundColor: COLORS.primary,
   },
-  accountPillText: {
+  upgradePillText: {
     fontSize: 12,
     fontWeight: '700',
-    color: COLORS.primary,
+    color: COLORS.white,
   },
   settingsBtn: {
-    width: 40,
-    height: 40,
+    width: 36,
+    height: 36,
     borderRadius: RADIUS.full,
     backgroundColor: COLORS.surfaceMuted,
     alignItems: 'center',

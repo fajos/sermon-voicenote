@@ -2,7 +2,7 @@
   "buildCommand": "npm run build:web",
   "outputDirectory": "dist",
   "functions": {
-    "api/*.mjs": {
+    "api/**/*.mjs": {
       "maxDuration": 60
     }
   }

@@ -12,14 +12,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { LanguagePicker } from '../components/LanguagePicker';
 import { COLORS, RADIUS, SPACING } from '../theme/theme';
 import { AppSettings } from '../types/sermon';
+import { LegalDocType } from './LegalScreen';
 
 interface SettingsScreenProps {
   settings: AppSettings;
   onSave: (next: AppSettings) => Promise<void>;
+  onOpenLegal: (doc: LegalDocType) => void;
   onBack: () => void;
 }
 
-export function SettingsScreen({ settings, onSave, onBack }: SettingsScreenProps) {
+export function SettingsScreen({
+  settings,
+  onSave,
+  onOpenLegal,
+  onBack,
+}: SettingsScreenProps) {
   const [draft, setDraft] = useState<AppSettings>({ ...settings });
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -116,6 +123,16 @@ export function SettingsScreen({ settings, onSave, onBack }: SettingsScreenProps
         <TouchableOpacity style={styles.primaryBtn} onPress={handleSave}>
           <Text style={styles.primaryBtnText}>Save Preferences</Text>
         </TouchableOpacity>
+
+        <View style={styles.legalLinksRow}>
+          <TouchableOpacity onPress={() => onOpenLegal('privacy')}>
+            <Text style={styles.legalLink}>Privacy Policy</Text>
+          </TouchableOpacity>
+          <Text style={styles.legalDot}>•</Text>
+          <TouchableOpacity onPress={() => onOpenLegal('terms')}>
+            <Text style={styles.legalLink}>Terms of Use</Text>
+          </TouchableOpacity>
+        </View>
       </ScrollView>
     </View>
   );
@@ -250,5 +267,21 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 15,
     fontWeight: '700',
+  },
+  legalLinksRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.sm,
+    marginTop: 4,
+  },
+  legalLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.inkSecondary,
+    textDecorationLine: 'underline',
+  },
+  legalDot: {
+    color: COLORS.inkMuted,
   },
 });

@@ -3,12 +3,21 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AccountScreen } from './src/screens/AccountScreen';
+import { LegalDocType, LegalScreen } from './src/screens/LegalScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
+import { PaywallScreen } from './src/screens/PaywallScreen';
 import { RecordScreen } from './src/screens/RecordScreen';
 import { SermonDetailScreen } from './src/screens/SermonDetailScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
-import { UserQuota, fetchAccountStatus } from './src/services/api';
+import {
+  RemoteSystemConfig,
+  UserQuota,
+  fetchAccountStatus,
+  fetchRemoteSystemConfig,
+  syncUserProfile,
+} from './src/services/api';
 import { subscribeAuthState } from './src/services/firebase';
+import { syncPurchaseUser } from './src/services/purchases';
 import { deleteSermon, listSermons, saveSermon } from './src/storage/database';
 import {
   DEFAULT_SETTINGS,
@@ -23,7 +32,9 @@ type Route =
   | { name: 'record' }
   | { name: 'detail'; sermonId: string }
   | { name: 'settings' }
-  | { name: 'account' };
+  | { name: 'account' }
+  | { name: 'paywall' }
+  | { name: 'legal'; doc: LegalDocType; returnTo: 'paywall' | 'account' | 'settings' };
 
 export default function App() {
   const [ready, setReady] = useState(false);
@@ -32,6 +43,7 @@ export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'library' });
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [quota, setQuota] = useState<UserQuota | null>(null);
+  const [remoteConfig, setRemoteConfig] = useState<RemoteSystemConfig | null>(null);
 
   const refreshSermons = useCallback(async () => {
     const items = await listSermons();
@@ -42,6 +54,24 @@ export default function App() {
     try {
       const res = await fetchAccountStatus();
       setQuota(res.quota);
+
+      // Sync cloud profile preferences down to device for all signed-in users
+      if (res.quota?.profile) {
+        const cloud = res.quota.profile;
+        setSettings((prev) => {
+          const merged: AppSettings = {
+            defaultChurch: cloud.defaultChurch || prev.defaultChurch,
+            defaultLanguageProfile:
+              cloud.defaultLanguageProfile || prev.defaultLanguageProfile,
+            includeTranslations:
+              typeof cloud.includeTranslations === 'boolean'
+                ? cloud.includeTranslations
+                : prev.includeTranslations,
+          };
+          void saveSettings(merged);
+          return merged;
+        });
+      }
     } catch {
       // Keep last known quota when offline
     }
@@ -50,6 +80,7 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeAuthState((user) => {
       setUserEmail(user?.email ?? null);
+      void syncPurchaseUser(user?.uid ?? null);
       if (user) {
         void refreshQuota();
       } else {
@@ -63,13 +94,15 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [loadedSettings, loadedSermons] = await Promise.all([
+        const [loadedSettings, loadedSermons, loadedConfig] = await Promise.all([
           loadSettings(),
           listSermons(),
+          fetchRemoteSystemConfig(),
         ]);
         if (mounted) {
           setSettings(loadedSettings);
           setSermons(loadedSermons);
+          setRemoteConfig(loadedConfig);
         }
       } finally {
         if (mounted) setReady(true);
@@ -83,6 +116,18 @@ export default function App() {
   const handleSaveSettings = async (next: AppSettings) => {
     await saveSettings(next);
     setSettings(next);
+    // Sync preferences to cloud profile automatically for all signed-in users
+    if (userEmail) {
+      syncUserProfile({
+        defaultChurch: next.defaultChurch,
+        defaultLanguageProfile: next.defaultLanguageProfile,
+        includeTranslations: next.includeTranslations,
+      })
+        .then((updated) => {
+          if (updated) setQuota(updated);
+        })
+        .catch(() => {});
+    }
   };
 
   const handleCreatedSermon = async (sermon: SermonNote) => {
@@ -121,6 +166,7 @@ export default function App() {
             quota={quota}
             onSelectSermon={(s) => setRoute({ name: 'detail', sermonId: s.id })}
             onStartRecord={() => setRoute({ name: 'record' })}
+            onOpenPaywall={() => setRoute({ name: 'paywall' })}
             onOpenAccount={() => setRoute({ name: 'account' })}
             onOpenSettings={() => setRoute({ name: 'settings' })}
           />
@@ -139,17 +185,52 @@ export default function App() {
             onDelete={handleDeleteSermon}
             onBack={() => setRoute({ name: 'library' })}
           />
+        ) : route.name === 'paywall' ? (
+          <PaywallScreen
+            userEmail={userEmail}
+            quota={quota}
+            remoteConfig={remoteConfig}
+            onQuotaUpdate={setQuota}
+            onOpenLegal={(doc) =>
+              setRoute({ name: 'legal', doc, returnTo: 'paywall' })
+            }
+            onOpenSignIn={() => setRoute({ name: 'account' })}
+            onBack={() => setRoute({ name: 'library' })}
+          />
         ) : route.name === 'account' ? (
           <AccountScreen
             userEmail={userEmail}
             quota={quota}
+            settings={settings}
             onRefreshQuota={refreshQuota}
+            onQuotaUpdate={setQuota}
+            onSaveSettings={handleSaveSettings}
+            onOpenPaywall={() => setRoute({ name: 'paywall' })}
+            onOpenLegal={(doc) =>
+              setRoute({ name: 'legal', doc, returnTo: 'account' })
+            }
             onBack={() => setRoute({ name: 'library' })}
+          />
+        ) : route.name === 'legal' ? (
+          <LegalScreen
+            docType={route.doc}
+            onBack={() =>
+              setRoute(
+                route.returnTo === 'paywall'
+                  ? { name: 'paywall' }
+                  : route.returnTo === 'account'
+                  ? { name: 'account' }
+                  : { name: 'settings' }
+              )
+            }
           />
         ) : route.name === 'settings' ? (
           <SettingsScreen
             settings={settings}
             onSave={handleSaveSettings}
+            onOpenLegal={(doc) =>
+              setRoute({ name: 'legal', doc, returnTo: 'settings' })
+            }
             onBack={() => setRoute({ name: 'library' })}
           />
         ) : (
@@ -159,6 +240,7 @@ export default function App() {
             quota={quota}
             onSelectSermon={(s) => setRoute({ name: 'detail', sermonId: s.id })}
             onStartRecord={() => setRoute({ name: 'record' })}
+            onOpenPaywall={() => setRoute({ name: 'paywall' })}
             onOpenAccount={() => setRoute({ name: 'account' })}
             onOpenSettings={() => setRoute({ name: 'settings' })}
           />

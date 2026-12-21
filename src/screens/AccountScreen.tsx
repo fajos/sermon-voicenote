@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { UserQuota } from '../services/api';
+import { UserQuota, deleteMyAccount, syncUserProfile } from '../services/api';
 import {
   formatFirebaseAuthError,
   isFirebaseClientConfigured,
@@ -18,12 +20,20 @@ import {
   signOutUser,
   signUpWithEmail,
 } from '../services/firebase';
+import { DEFAULT_SETTINGS } from '../storage/settings';
 import { COLORS, RADIUS, SPACING } from '../theme/theme';
+import { AppSettings } from '../types/sermon';
+import { LegalDocType } from './LegalScreen';
 
 interface AccountScreenProps {
   userEmail: string | null;
   quota: UserQuota | null;
+  settings: AppSettings;
   onRefreshQuota: () => Promise<void>;
+  onQuotaUpdate: (quota: UserQuota | null) => void;
+  onSaveSettings: (next: AppSettings) => Promise<void>;
+  onOpenPaywall: () => void;
+  onOpenLegal: (doc: LegalDocType) => void;
   onBack: () => void;
 }
 
@@ -41,18 +51,37 @@ function formatMinutesAsHours(mins: number): string {
 export function AccountScreen({
   userEmail,
   quota,
+  settings = DEFAULT_SETTINGS,
   onRefreshQuota,
+  onQuotaUpdate,
+  onSaveSettings,
+  onOpenPaywall,
+  onOpenLegal,
   onBack,
 }: AccountScreenProps) {
+  const safeSettings = settings ?? DEFAULT_SETTINGS;
   const [authMode, setAuthMode] = useState<AuthMode>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [displayName, setDisplayName] = useState(quota?.profile?.displayName || '');
+  const [defaultChurch, setDefaultChurch] = useState(
+    quota?.profile?.defaultChurch || safeSettings.defaultChurch || ''
+  );
   const [busy, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-  const [selectedPlanNote, setSelectedPlanNote] = useState<string | null>(null);
 
   const firebaseReady = isFirebaseClientConfigured();
+
+  useEffect(() => {
+    if (quota?.profile) {
+      setDisplayName(quota.profile.displayName || '');
+      setDefaultChurch(quota.profile.defaultChurch || safeSettings.defaultChurch || '');
+    }
+  }, [quota?.profile, safeSettings.defaultChurch]);
 
   const handleSubmitAuth = async () => {
     setErrorMsg(null);
@@ -97,19 +126,84 @@ export function AccountScreen({
     }
   };
 
+  const handleSaveCloudProfile = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setSyncing(true);
+    try {
+      const nextSettings: AppSettings = {
+        ...safeSettings,
+        defaultChurch: defaultChurch.trim(),
+      };
+      await onSaveSettings(nextSettings);
+      const updated = await syncUserProfile({
+        displayName: displayName.trim(),
+        defaultChurch: nextSettings.defaultChurch,
+        defaultLanguageProfile: nextSettings.defaultLanguageProfile,
+        includeTranslations: nextSettings.includeTranslations,
+      });
+      if (updated) onQuotaUpdate(updated);
+      setInfoMsg('Profile synced to the cloud across your devices.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to sync profile right now.'
+      );
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const handleSignOut = async () => {
     setBusy(true);
     try {
       await signOutUser();
+      onQuotaUpdate(null);
     } finally {
       setBusy(false);
     }
   };
 
-  const handlePlanPress = (planName: string) => {
-    setSelectedPlanNote(
-      `${planName} selected — connect Paystack, Stripe, or RevenueCat webhooks to activate live checkout.`
-    );
+  const executeAccountDeletion = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setDeleting(true);
+    try {
+      await deleteMyAccount();
+      await signOutUser();
+      onQuotaUpdate(null);
+      setInfoMsg('Your account and cloud profile have been permanently deleted.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Unable to delete account right now. Please try again.'
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = () => {
+    const message =
+      'This will permanently delete your Firebase login, synced profile, and remaining transcription credits. Local notes on this device will not be affected. This cannot be undone.';
+
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(`Delete Account?\n\n${message}`)) {
+        void executeAccountDeletion();
+      }
+      return;
+    }
+
+    Alert.alert('Delete Account?', message, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete Permanently',
+        style: 'destructive',
+        onPress: () => {
+          void executeAccountDeletion();
+        },
+      },
+    ]);
   };
 
   return (
@@ -118,7 +212,9 @@ export function AccountScreen({
         <TouchableOpacity onPress={onBack} style={styles.backBtn}>
           <Ionicons name="arrow-back" size={22} color={COLORS.ink} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Account & Minutes</Text>
+        <Text style={styles.headerTitle}>
+          {userEmail ? 'Account & Cloud Profile' : 'Sign In'}
+        </Text>
         <View style={{ width: 30 }} />
       </View>
 
@@ -128,16 +224,16 @@ export function AccountScreen({
             <Ionicons name="flame-outline" size={26} color={COLORS.gold} />
             <Text style={styles.setupTitle}>Firebase Setup Pending</Text>
             <Text style={styles.helperText}>
-              Add your Firebase web config keys (`EXPO_PUBLIC_FIREBASE_*`) and server service account (`FIREBASE_SERVICE_ACCOUNT_JSON`) in Vercel Environment Variables to enable user sign-in and minute-quota enforcement.
+              Add your Firebase config variables (`EXPO_PUBLIC_FIREBASE_*`) and server service account (`FIREBASE_SERVICE_ACCOUNT_JSON`) in Vercel to enable sign-in and cloud profile sync.
             </Text>
           </View>
         ) : !userEmail ? (
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>
-              {authMode === 'signin' ? 'Sign In to Sermon Voicenote' : 'Create Your Account'}
+              {authMode === 'signin' ? 'Sign In to Sync Your Profile' : 'Create a Free Account'}
             </Text>
             <Text style={styles.helperText}>
-              New accounts start with 90 free sermon transcription minutes. Your notes stay private on your device.
+              All signed-in users automatically sync their profile preferences and transcription minutes across devices. You can also subscribe without an account.
             </Text>
 
             <View style={styles.modeTabs}>
@@ -185,14 +281,29 @@ export function AccountScreen({
               autoCapitalize="none"
               autoCorrect={false}
             />
-            <TextInput
-              style={styles.input}
-              value={password}
-              onChangeText={setPassword}
-              placeholder="Password (min. 6 characters)"
-              placeholderTextColor={COLORS.inkMuted}
-              secureTextEntry
-            />
+            <View style={styles.passwordWrap}>
+              <TextInput
+                style={styles.passwordInput}
+                value={password}
+                onChangeText={setPassword}
+                placeholder="Password (min. 6 characters)"
+                placeholderTextColor={COLORS.inkMuted}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <TouchableOpacity
+                style={styles.eyeBtn}
+                onPress={() => setShowPassword((v) => !v)}
+                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+              >
+                <Ionicons
+                  name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                  size={20}
+                  color={COLORS.inkSecondary}
+                />
+              </TouchableOpacity>
+            </View>
 
             {errorMsg ? (
               <View style={styles.errorBox}>
@@ -229,137 +340,155 @@ export function AccountScreen({
             ) : null}
           </View>
         ) : (
-          <View style={styles.card}>
-            <View style={styles.profileRow}>
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>
-                  {userEmail.slice(0, 1).toUpperCase()}
-                </Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.emailText} numberOfLines={1}>
-                  {userEmail}
-                </Text>
-                <View style={styles.planBadge}>
-                  <Text style={styles.planBadgeText}>
-                    {(quota?.plan || 'free').toUpperCase()} PLAN
+          <>
+            <View style={styles.card}>
+              <View style={styles.profileRow}>
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>
+                    {(displayName || userEmail).slice(0, 1).toUpperCase()}
                   </Text>
                 </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.emailText} numberOfLines={1}>
+                    {displayName || userEmail}
+                  </Text>
+                  <View style={styles.syncRow}>
+                    <Ionicons name="cloud-done-outline" size={13} color={COLORS.success} />
+                    <Text style={styles.syncBadgeText}>Cloud profile sync active</Text>
+                  </View>
+                </View>
+                <TouchableOpacity onPress={handleSignOut} style={styles.signOutBtn}>
+                  <Text style={styles.signOutText}>Sign Out</Text>
+                </TouchableOpacity>
               </View>
-              <TouchableOpacity onPress={handleSignOut} style={styles.signOutBtn}>
-                <Text style={styles.signOutText}>Sign Out</Text>
+
+              <View style={styles.quotaPanel}>
+                <Text style={styles.quotaLabel}>Transcription Time Remaining</Text>
+                <Text style={styles.quotaBig}>
+                  {quota ? formatMinutesAsHours(quota.remainingMinutes) : 'Loading...'}
+                </Text>
+                {quota ? (
+                  <View style={styles.quotaSplitRow}>
+                    <View style={styles.quotaStat}>
+                      <Text style={styles.quotaStatVal}>
+                        {formatMinutesAsHours(quota.monthlyMinutes)}
+                      </Text>
+                      <Text style={styles.quotaStatLabel}>Monthly Plan</Text>
+                    </View>
+                    <View style={styles.quotaDivider} />
+                    <View style={styles.quotaStat}>
+                      <Text style={styles.quotaStatVal}>
+                        {formatMinutesAsHours(quota.topupMinutes)}
+                      </Text>
+                      <Text style={styles.quotaStatLabel}>Top-Up Credits</Text>
+                    </View>
+                    <View style={styles.quotaDivider} />
+                    <View style={styles.quotaStat}>
+                      <Text style={styles.quotaStatVal}>
+                        {formatMinutesAsHours(quota.totalMinutesUsed)}
+                      </Text>
+                      <Text style={styles.quotaStatLabel}>Used Total</Text>
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Synced Profile Details</Text>
+              <Text style={styles.helperText}>
+                Changes sync automatically to your cloud profile so your preferences follow you across devices.
+              </Text>
+
+              <Text style={styles.fieldLabel}>Display Name</Text>
+              <TextInput
+                style={styles.input}
+                value={displayName}
+                onChangeText={setDisplayName}
+                placeholder="Your name"
+                placeholderTextColor={COLORS.inkMuted}
+              />
+
+              <Text style={styles.fieldLabel}>Home Church</Text>
+              <TextInput
+                style={styles.input}
+                value={defaultChurch}
+                onChangeText={setDefaultChurch}
+                placeholder="e.g. Grace Chapel"
+                placeholderTextColor={COLORS.inkMuted}
+              />
+
+              {errorMsg ? (
+                <View style={styles.errorBox}>
+                  <Ionicons name="alert-circle-outline" size={16} color={COLORS.danger} />
+                  <Text style={styles.errorText}>{errorMsg}</Text>
+                </View>
+              ) : null}
+
+              {infoMsg ? (
+                <View style={styles.infoBox}>
+                  <Ionicons name="checkmark-circle" size={16} color={COLORS.success} />
+                  <Text style={styles.infoText}>{infoMsg}</Text>
+                </View>
+              ) : null}
+
+              <TouchableOpacity
+                style={[styles.primaryBtn, syncing && styles.btnDisabled]}
+                onPress={handleSaveCloudProfile}
+                disabled={syncing || deleting}
+              >
+                {syncing ? (
+                  <ActivityIndicator color={COLORS.white} />
+                ) : (
+                  <Text style={styles.primaryBtnText}>Save & Sync Profile</Text>
+                )}
               </TouchableOpacity>
             </View>
 
-            <View style={styles.quotaPanel}>
-              <Text style={styles.quotaLabel}>Transcription Time Remaining</Text>
-              <Text style={styles.quotaBig}>
-                {quota ? formatMinutesAsHours(quota.remainingMinutes) : 'Loading...'}
+            <View style={styles.dangerCard}>
+              <Text style={styles.dangerTitle}>Danger Zone</Text>
+              <Text style={styles.helperText}>
+                Permanently remove your account, Firebase authentication credentials, and synced cloud profile.
               </Text>
-              {quota ? (
-                <View style={styles.quotaSplitRow}>
-                  <View style={styles.quotaStat}>
-                    <Text style={styles.quotaStatVal}>
-                      {formatMinutesAsHours(quota.monthlyMinutes)}
-                    </Text>
-                    <Text style={styles.quotaStatLabel}>Monthly Plan</Text>
-                  </View>
-                  <View style={styles.quotaDivider} />
-                  <View style={styles.quotaStat}>
-                    <Text style={styles.quotaStatVal}>
-                      {formatMinutesAsHours(quota.topupMinutes)}
-                    </Text>
-                    <Text style={styles.quotaStatLabel}>Top-Up Credits</Text>
-                  </View>
-                  <View style={styles.quotaDivider} />
-                  <View style={styles.quotaStat}>
-                    <Text style={styles.quotaStatVal}>
-                      {formatMinutesAsHours(quota.totalMinutesUsed)}
-                    </Text>
-                    <Text style={styles.quotaStatLabel}>Used Total</Text>
-                  </View>
-                </View>
-              ) : null}
+              <TouchableOpacity
+                style={[styles.deleteAccountBtn, deleting && styles.btnDisabled]}
+                onPress={handleConfirmDeleteAccount}
+                disabled={deleting || syncing}
+              >
+                {deleting ? (
+                  <ActivityIndicator color={COLORS.danger} />
+                ) : (
+                  <>
+                    <Ionicons name="trash-outline" size={16} color={COLORS.danger} />
+                    <Text style={styles.deleteAccountText}>Delete Account</Text>
+                  </>
+                )}
+              </TouchableOpacity>
             </View>
-          </View>
+          </>
         )}
 
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Subscriptions</Text>
-          <Text style={styles.helperText}>
-            Best for weekly churchgoers and Bible study leaders. Monthly minutes refill automatically.
-          </Text>
-
-          <TouchableOpacity
-            style={[styles.planCard, styles.planCardFeatured]}
-            onPress={() => handlePlanPress('Personal Pro Monthly')}
-          >
-            <View style={styles.planTopRow}>
-              <Text style={styles.planName}>Personal Pro</Text>
-              <Text style={styles.planPrice}>$6.99 / mo</Text>
-            </View>
-            <Text style={styles.planSub}>
-              15 hours / month · ₦4,500/mo regional · Audio import + PDF/WhatsApp export
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.planCard}
-            onPress={() => handlePlanPress('Church / Ministry Plan')}
-          >
-            <View style={styles.planTopRow}>
-              <Text style={styles.planName}>Church / Ministry</Text>
-              <Text style={styles.planPrice}>$39 / mo</Text>
-            </View>
-            <Text style={styles.planSub}>
-              40 hours / month · Record once, share bilingual structured notes with your congregation
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Pay-As-You-Go Credit Packs</Text>
-          <Text style={styles.helperText}>
-            No subscription required. Credits never expire and roll over indefinitely.
-          </Text>
-
-          <View style={styles.packRow}>
-            <TouchableOpacity
-              style={styles.packCard}
-              onPress={() => handlePlanPress('5 Hours Credit Pack')}
-            >
-              <Text style={styles.packHours}>5 Hours</Text>
-              <Text style={styles.packPrice}>$4.99</Text>
-              <Text style={styles.packRegional}>₦3,000</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.packCard, styles.planCardFeatured]}
-              onPress={() => handlePlanPress('15 Hours Credit Pack')}
-            >
-              <Text style={styles.packHours}>15 Hours</Text>
-              <Text style={styles.packPrice}>$11.99</Text>
-              <Text style={styles.packRegional}>₦7,500</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.packCard}
-              onPress={() => handlePlanPress('40 Hours Conference Pack')}
-            >
-              <Text style={styles.packHours}>40 Hours</Text>
-              <Text style={styles.packPrice}>$24.99</Text>
-              <Text style={styles.packRegional}>₦16,000</Text>
-            </TouchableOpacity>
+        <TouchableOpacity style={styles.upgradeCard} onPress={onOpenPaywall}>
+          <View style={styles.upgradeIcon}>
+            <Ionicons name="sparkles" size={20} color={COLORS.white} />
           </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.upgradeTitle}>View Plans & Credit Packs</Text>
+            <Text style={styles.upgradeSub}>
+              Upgrade to Personal Pro or buy non-expiring hours — no sign-in required.
+            </Text>
+          </View>
+          <Ionicons name="chevron-forward" size={18} color={COLORS.primary} />
+        </TouchableOpacity>
 
-          {selectedPlanNote ? (
-            <View style={styles.infoBox}>
-              <Ionicons name="information-circle-outline" size={16} color={COLORS.primary} />
-              <Text style={[styles.infoText, { color: COLORS.primaryDark }]}>
-                {selectedPlanNote}
-              </Text>
-            </View>
-          ) : null}
+        <View style={styles.legalLinksRow}>
+          <TouchableOpacity onPress={() => onOpenLegal('privacy')}>
+            <Text style={styles.legalLink}>Privacy Policy</Text>
+          </TouchableOpacity>
+          <Text style={styles.legalDot}>•</Text>
+          <TouchableOpacity onPress={() => onOpenLegal('terms')}>
+            <Text style={styles.legalLink}>Terms of Use</Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
     </View>
@@ -426,6 +555,12 @@ const styles = StyleSheet.create({
     color: COLORS.inkMuted,
     lineHeight: 18,
   },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.inkSecondary,
+    marginTop: 4,
+  },
   modeTabs: {
     flexDirection: 'row',
     backgroundColor: COLORS.surfaceMuted,
@@ -460,6 +595,25 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     fontSize: 14,
     color: COLORS.ink,
+  },
+  passwordWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADIUS.md,
+  },
+  passwordInput: {
+    flex: 1,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: 11,
+    fontSize: 14,
+    color: COLORS.ink,
+  },
+  eyeBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   primaryBtn: {
     backgroundColor: COLORS.primary,
@@ -502,11 +656,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: COLORS.surfaceWarm,
+    backgroundColor: COLORS.successBg,
     padding: SPACING.sm,
     borderRadius: RADIUS.sm,
-    borderWidth: 1,
-    borderColor: COLORS.border,
   },
   infoText: {
     flex: 1,
@@ -537,18 +689,16 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.ink,
   },
-  planBadge: {
-    alignSelf: 'flex-start',
-    marginTop: 3,
-    backgroundColor: COLORS.badgeLangBg,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: RADIUS.full,
+  syncRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
   },
-  planBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: COLORS.badgeLangText,
+  syncBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.success,
   },
   signOutBtn: {
     paddingHorizontal: 10,
@@ -611,65 +761,78 @@ const styles = StyleSheet.create({
     height: 24,
     backgroundColor: COLORS.border,
   },
-  planCard: {
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
-    backgroundColor: COLORS.background,
-    gap: 4,
-  },
-  planCardFeatured: {
-    borderColor: COLORS.primary,
-    backgroundColor: COLORS.primaryLight,
-  },
-  planTopRow: {
+  upgradeCard: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: SPACING.md,
+    backgroundColor: COLORS.primaryLight,
+    borderWidth: 1,
+    borderColor: '#F7C9B6',
+    borderRadius: RADIUS.lg,
+    padding: SPACING.lg,
   },
-  planName: {
+  upgradeIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: RADIUS.md,
+    backgroundColor: COLORS.primary,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  upgradeTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: COLORS.primaryDark,
   },
-  planPrice: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: COLORS.primary,
-  },
-  planSub: {
+  upgradeSub: {
     fontSize: 12,
     color: COLORS.inkSecondary,
+    marginTop: 2,
     lineHeight: 17,
   },
-  packRow: {
+  legalLinksRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
     gap: SPACING.sm,
   },
-  packCard: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: RADIUS.md,
-    paddingVertical: SPACING.md,
-    paddingHorizontal: SPACING.sm,
-    alignItems: 'center',
-    backgroundColor: COLORS.background,
-    gap: 2,
+  legalLink: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.inkSecondary,
+    textDecorationLine: 'underline',
   },
-  packHours: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: COLORS.ink,
-  },
-  packPrice: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: COLORS.primary,
-  },
-  packRegional: {
-    fontSize: 11,
+  legalDot: {
     color: COLORS.inkMuted,
+  },
+  dangerCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.lg,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    padding: SPACING.lg,
+    gap: SPACING.sm,
+  },
+  dangerTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.danger,
+  },
+  deleteAccountBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    backgroundColor: COLORS.dangerBg,
+    borderRadius: RADIUS.md,
+    paddingVertical: 12,
+    marginTop: 4,
+  },
+  deleteAccountText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.danger,
   },
 });

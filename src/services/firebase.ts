@@ -3,12 +3,12 @@ import {
   Auth,
   User,
   createUserWithEmailAndPassword,
-  getAuth,
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
+import { createPlatformAuth } from './firebaseAuthInit';
 
 const firebaseConfig = {
   apiKey: (process.env.EXPO_PUBLIC_FIREBASE_API_KEY || '').trim(),
@@ -34,7 +34,7 @@ function getFirebaseAuth(): Auth | null {
 
   const existing = getApps();
   cachedApp = existing.length > 0 ? existing[0] : initializeApp(firebaseConfig);
-  cachedAuth = getAuth(cachedApp);
+  cachedAuth = createPlatformAuth(cachedApp);
   return cachedAuth;
 }
 

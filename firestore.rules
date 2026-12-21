@@ -1,0 +1,19 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Zero-trust production rules for Sermon Voicenote:
+    //
+    // All Firestore operations (user quotas, profile sync, system_config,
+    // usage logs, and deletion_requests) are performed exclusively by the
+    // Vercel backend using the Firebase Service Account, which bypasses
+    // client security rules.
+    //
+    // Blocking all direct client SDK access prevents users from tampering
+    // with their minute balance, plan tier, usage logs, or system_config,
+    // and prevents anyone from reading other users' emails or deletion requests.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

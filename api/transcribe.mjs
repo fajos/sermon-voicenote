@@ -2,6 +2,7 @@ import {
   authenticateRequest,
   deductUserMinutes,
   getOrCreateUserQuota,
+  getSystemConfig,
   isFirebaseAdminConfigured,
 } from './_lib/firebaseAdmin.mjs';
 import {
@@ -82,6 +83,18 @@ export async function POST(request) {
     );
   }
 
+  const sysConfig = await getSystemConfig();
+  if (sysConfig.maintenanceMode) {
+    return jsonResponse(
+      {
+        error:
+          sysConfig.maintenanceMessage ||
+          'Sermon Voicenote is undergoing brief maintenance. Please try again shortly.',
+      },
+      503
+    );
+  }
+
   let authedUser = null;
   if (isFirebaseAdminConfigured()) {
     try {
@@ -131,7 +144,10 @@ export async function POST(request) {
     const previousContext = String(incoming.get('previousContext') || '').trim();
     const durationSec = incoming.get('durationSec');
 
-    const model = process.env.OPENAI_TRANSCRIPTION_MODEL || 'gpt-transcribe';
+    const model =
+      String(sysConfig.transcriptionModel || '').trim() ||
+      process.env.OPENAI_TRANSCRIPTION_MODEL ||
+      'gpt-transcribe';
     const filename = ensureAudioFilename(file.name, file.type);
     const mimeType = file.type || 'audio/mp4';
     const prompt = buildTranscriptionPrompt({

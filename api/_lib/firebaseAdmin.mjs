@@ -1,10 +1,35 @@
-import { cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
+import crypto from 'node:crypto';
 
-export const FREE_WELCOME_MINUTES = Number(
-  process.env.FREE_WELCOME_MINUTES || 90
-);
+export const DEFAULT_SYSTEM_CONFIG = {
+  freeWelcomeMinutes: Number(process.env.FREE_WELCOME_MINUTES || 15),
+  transcriptionModel: process.env.OPENAI_TRANSCRIPTION_MODEL || 'gpt-transcribe',
+  structuringModel: process.env.OPENAI_STRUCTURING_MODEL || 'gpt-6.1-terra',
+  maintenanceMode: false,
+  maintenanceMessage: '',
+  paywallEnabled: true,
+  proMonthlyPriceLabel: '$6.99',
+  proMonthlyMinutes: 900,
+  proYearlyPriceLabel: '$59.99',
+  proYearlyMinutes: 900,
+  churchMonthlyPriceLabel: '$39.00',
+  churchMonthlyMinutes: 2400,
+  pack5hPriceLabel: '$4.99',
+  pack15hPriceLabel: '$11.99',
+  pack40hPriceLabel: '$24.99',
+  supportEmail: 'support@fajostech.com',
+  minAppVersion: '1.0.0',
+};
+
+const GOOGLE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+
+let cachedCerts = null;
+let cachedCertsExpiresAt = 0;
+let cachedAccessToken = null;
+let cachedAccessTokenExpiresAt = 0;
+let cachedSystemConfig = null;
+let cachedSystemConfigExpiresAt = 0;
 
 function resolveServiceAccount() {
   const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
@@ -35,24 +60,43 @@ function resolveServiceAccount() {
 
 export function isFirebaseAdminConfigured() {
   try {
-    return Boolean(resolveServiceAccount());
+    const sa = resolveServiceAccount();
+    return Boolean(sa?.project_id && sa?.client_email && sa?.private_key);
   } catch {
     return false;
   }
 }
 
-function getFirebaseApp() {
-  const existing = getApps();
-  if (existing.length > 0) return existing[0];
+function base64UrlEncode(input) {
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
+  return buf
+    .toString('base64')
+    .replace(/=/g, '')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_');
+}
 
-  const serviceAccount = resolveServiceAccount();
-  if (!serviceAccount) {
-    throw new Error('Firebase Admin credentials are not configured on the server.');
+function base64UrlDecode(str) {
+  const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+  const normalized = str.replace(/-/g, '+').replace(/_/g, '/') + pad;
+  return Buffer.from(normalized, 'base64');
+}
+
+async function getGooglePublicCerts() {
+  const now = Date.now();
+  if (cachedCerts && now < cachedCertsExpiresAt) {
+    return cachedCerts;
   }
-
-  return initializeApp({
-    credential: cert(serviceAccount),
-  });
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error('Failed to load Firebase signing certificates.');
+  }
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  cachedCerts = await res.json();
+  cachedCertsExpiresAt = now + Math.max(60, maxAgeSec - 60) * 1000;
+  return cachedCerts;
 }
 
 export async function authenticateRequest(request) {
@@ -67,13 +111,54 @@ export async function authenticateRequest(request) {
     throw err;
   }
 
+  const token = match[1].trim();
+  const sa = resolveServiceAccount();
+  const projectId = sa?.project_id || process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || '';
+
   try {
-    const app = getFirebaseApp();
-    const decoded = await getAuth(app).verifyIdToken(match[1].trim());
+    const parts = token.split('.');
+    if (parts.length !== 3) throw new Error('Invalid token format.');
+
+    const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8'));
+    const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8'));
+    const signature = base64UrlDecode(parts[2]);
+
+    if (header.alg !== 'RS256' || !header.kid) {
+      throw new Error('Invalid token header.');
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.exp || payload.exp <= nowSec) {
+      throw new Error('Token expired.');
+    }
+    if (projectId && payload.aud !== projectId) {
+      throw new Error('Token audience mismatch.');
+    }
+    if (projectId && payload.iss !== `https://securetoken.google.com/${projectId}`) {
+      throw new Error('Token issuer mismatch.');
+    }
+    if (!payload.sub || typeof payload.sub !== 'string') {
+      throw new Error('Missing user subject.');
+    }
+
+    const certs = await getGooglePublicCerts();
+    const certPem = certs[header.kid];
+    if (!certPem) {
+      throw new Error('Unknown signing key.');
+    }
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+
+    if (!verifier.verify(certPem, signature)) {
+      throw new Error('Invalid token signature.');
+    }
+
     return {
-      uid: decoded.uid,
-      email: decoded.email || '',
-      name: decoded.name || '',
+      uid: payload.sub,
+      email: typeof payload.email === 'string' ? payload.email : '',
+      name: typeof payload.name === 'string' ? payload.name : '',
     };
   } catch {
     const err = new Error('Your session expired. Please sign in again.');
@@ -82,6 +167,246 @@ export async function authenticateRequest(request) {
   }
 }
 
+async function getServiceAccountAccessToken() {
+  const now = Date.now();
+  if (cachedAccessToken && now < cachedAccessTokenExpiresAt) {
+    return cachedAccessToken;
+  }
+
+  const sa = resolveServiceAccount();
+  if (!sa) {
+    throw new Error('Firebase service account is not configured.');
+  }
+
+  const iat = Math.floor(now / 1000);
+  const exp = iat + 3600;
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claimSet = base64UrlEncode(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope:
+        'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/identitytoolkit',
+      aud: GOOGLE_TOKEN_URL,
+      iat,
+      exp,
+    })
+  );
+
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${claimSet}`);
+  signer.end();
+  const sig = base64UrlEncode(signer.sign(sa.private_key));
+  const assertion = `${header}.${claimSet}.${sig}`;
+
+  const res = await fetch(GOOGLE_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion,
+    }),
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Google OAuth token exchange failed (${res.status}): ${text}`);
+  }
+
+  const data = await res.json();
+  cachedAccessToken = data.access_token;
+  cachedAccessTokenExpiresAt =
+    now + Math.max(60, Number(data.expires_in || 3600) - 120) * 1000;
+  return cachedAccessToken;
+}
+
+// --- Minimal Firestore REST helpers ---
+function toFirestoreValue(val) {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (typeof val === 'object') {
+    const fields = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (v !== undefined) fields[k] = toFirestoreValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+function fromFirestoreValue(val) {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val) return val.stringValue;
+  if ('booleanValue' in val) return val.booleanValue;
+  if ('integerValue' in val) return Number(val.integerValue);
+  if ('doubleValue' in val) return Number(val.doubleValue);
+  if ('timestampValue' in val) return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if ('mapValue' in val) {
+    const out = {};
+    const fields = val.mapValue?.fields || {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = fromFirestoreValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function fromFirestoreDoc(doc) {
+  const out = {};
+  const fields = doc?.fields || {};
+  for (const [k, v] of Object.entries(fields)) {
+    out[k] = fromFirestoreValue(v);
+  }
+  return out;
+}
+
+function toFirestoreFields(obj) {
+  const fields = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) fields[k] = toFirestoreValue(v);
+  }
+  return fields;
+}
+
+function firestoreDocUrl(path) {
+  const sa = resolveServiceAccount();
+  return `https://firestore.googleapis.com/v1/projects/${sa.project_id}/databases/(default)/documents/${path}`;
+}
+
+async function firestoreGet(path) {
+  const token = await getServiceAccountAccessToken();
+  const res = await fetch(firestoreDocUrl(path), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Firestore read failed (${res.status}): ${errText}`);
+  }
+  return fromFirestoreDoc(await res.json());
+}
+
+async function firestoreSet(path, data) {
+  const token = await getServiceAccountAccessToken();
+  const res = await fetch(firestoreDocUrl(path), {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields: toFirestoreFields(data) }),
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Firestore write failed (${res.status}): ${errText}`);
+  }
+  return fromFirestoreDoc(await res.json());
+}
+
+async function firestoreAdd(collectionPath, data) {
+  const token = await getServiceAccountAccessToken();
+  const res = await fetch(firestoreDocUrl(collectionPath), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields: toFirestoreFields(data) }),
+  });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+async function firestoreListDocNames(collectionPath) {
+  const token = await getServiceAccountAccessToken();
+  const res = await fetch(`${firestoreDocUrl(collectionPath)}?pageSize=200`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return Array.isArray(data.documents)
+    ? data.documents.map((d) => d.name).filter(Boolean)
+    : [];
+}
+
+async function firestoreDeleteFullName(fullDocName) {
+  const token = await getServiceAccountAccessToken();
+  await fetch(`https://firestore.googleapis.com/v1/${fullDocName}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+async function firestoreDelete(path) {
+  const token = await getServiceAccountAccessToken();
+  await fetch(firestoreDocUrl(path), {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+// --- Remote System Config (Firestore: system_config/app) ---
+export async function getSystemConfig() {
+  const now = Date.now();
+  if (cachedSystemConfig && now < cachedSystemConfigExpiresAt) {
+    return cachedSystemConfig;
+  }
+
+  if (!isFirebaseAdminConfigured()) {
+    return { ...DEFAULT_SYSTEM_CONFIG };
+  }
+
+  try {
+    let doc = await firestoreGet('system_config/app');
+    if (!doc) {
+      // Auto-seed system_config/app in Firestore so you can edit values anytime in Firebase Console
+      const seeded = {
+        ...DEFAULT_SYSTEM_CONFIG,
+        updatedAt: new Date().toISOString(),
+      };
+      await firestoreSet('system_config/app', seeded);
+      doc = seeded;
+    }
+
+    const merged = {
+      ...DEFAULT_SYSTEM_CONFIG,
+      ...doc,
+    };
+    cachedSystemConfig = merged;
+    cachedSystemConfigExpiresAt = now + 60 * 1000; // 60s cache
+    return merged;
+  } catch {
+    return { ...DEFAULT_SYSTEM_CONFIG };
+  }
+}
+
+export function pickPublicSystemConfig(config) {
+  // Never expose internal AI model names to end users
+  return {
+    freeWelcomeMinutes: Number(config.freeWelcomeMinutes ?? 15),
+    maintenanceMode: Boolean(config.maintenanceMode),
+    maintenanceMessage: String(config.maintenanceMessage || ''),
+    paywallEnabled: config.paywallEnabled !== false,
+    proMonthlyPriceLabel: String(config.proMonthlyPriceLabel || '$6.99'),
+    proMonthlyMinutes: Number(config.proMonthlyMinutes ?? 900),
+    proYearlyPriceLabel: String(config.proYearlyPriceLabel || '$59.99'),
+    proYearlyMinutes: Number(config.proYearlyMinutes ?? 900),
+    churchMonthlyPriceLabel: String(config.churchMonthlyPriceLabel || '$39.00'),
+    churchMonthlyMinutes: Number(config.churchMonthlyMinutes ?? 2400),
+    pack5hPriceLabel: String(config.pack5hPriceLabel || '$4.99'),
+    pack15hPriceLabel: String(config.pack15hPriceLabel || '$11.99'),
+    pack40hPriceLabel: String(config.pack40hPriceLabel || '$24.99'),
+    supportEmail: String(config.supportEmail || 'support@fajostech.com'),
+    minAppVersion: String(config.minAppVersion || '1.0.0'),
+  };
+}
+
+// --- User Quota & Profile ---
 function formatQuotaDoc(uid, email, data) {
   const monthlyMinutes = Math.max(0, Number(data?.monthlyMinutes ?? 0));
   const topupMinutes = Math.max(0, Number(data?.topupMinutes ?? 0));
@@ -94,94 +419,350 @@ function formatQuotaDoc(uid, email, data) {
     topupMinutes: Number(topupMinutes.toFixed(1)),
     remainingMinutes: Number((monthlyMinutes + topupMinutes).toFixed(1)),
     totalMinutesUsed: Number(totalMinutesUsed.toFixed(1)),
+    profile: {
+      displayName: String(data?.profile?.displayName || ''),
+      defaultChurch: String(data?.profile?.defaultChurch || ''),
+      defaultLanguageProfile: String(data?.profile?.defaultLanguageProfile || 'auto'),
+      includeTranslations:
+        typeof data?.profile?.includeTranslations === 'boolean'
+          ? data.profile.includeTranslations
+          : true,
+    },
   };
 }
 
 export async function getOrCreateUserQuota(uid, email = '') {
-  const app = getFirebaseApp();
-  const db = getFirestore(app);
-  const userRef = db.collection('users').doc(uid);
-
-  const snap = await userRef.get();
-  if (snap.exists) {
-    return formatQuotaDoc(uid, email, snap.data());
+  const existing = await firestoreGet(`users/${uid}`);
+  if (existing) {
+    return formatQuotaDoc(uid, email, existing);
   }
 
+  const sysConfig = await getSystemConfig();
+  const welcomeMins = Math.max(0, Number(sysConfig.freeWelcomeMinutes ?? 15));
+  const nowIso = new Date().toISOString();
   const initial = {
     email,
     plan: 'free',
     monthlyMinutes: 0,
-    topupMinutes: FREE_WELCOME_MINUTES,
+    topupMinutes: welcomeMins,
     totalMinutesUsed: 0,
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
+    profile: {
+      displayName: '',
+      defaultChurch: '',
+      defaultLanguageProfile: 'auto',
+      includeTranslations: true,
+    },
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
-  await userRef.set(initial);
-  return formatQuotaDoc(uid, email, {
-    ...initial,
-    monthlyMinutes: 0,
-    topupMinutes: FREE_WELCOME_MINUTES,
-    totalMinutesUsed: 0,
-  });
+  await firestoreSet(`users/${uid}`, initial);
+  return formatQuotaDoc(uid, email, initial);
 }
 
 export async function deductUserMinutes(uid, email, minutesToDeduct, meta = {}) {
-  const app = getFirebaseApp();
-  const db = getFirestore(app);
-  const userRef = db.collection('users').doc(uid);
-  const usageRef = userRef.collection('usage').doc();
-
   const amount = Math.max(0.5, Math.ceil(minutesToDeduct * 2) / 2);
+  const existing = await firestoreGet(`users/${uid}`);
+  const nowIso = new Date().toISOString();
 
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(userRef);
-    const data = snap.exists
-      ? snap.data()
-      : {
-          email,
-          plan: 'free',
-          monthlyMinutes: 0,
-          topupMinutes: FREE_WELCOME_MINUTES,
-          totalMinutesUsed: 0,
-        };
-
-    let monthly = Math.max(0, Number(data.monthlyMinutes ?? 0));
-    let topup = Math.max(0, Number(data.topupMinutes ?? 0));
-    const usedSoFar = Math.max(0, Number(data.totalMinutesUsed ?? 0));
-
-    // Deduct from monthly allowance first, then spill into non-expiring top-up credits
-    let remainingToCharge = amount;
-    if (monthly >= remainingToCharge) {
-      monthly -= remainingToCharge;
-      remainingToCharge = 0;
-    } else {
-      remainingToCharge -= monthly;
-      monthly = 0;
-      topup = Math.max(0, topup - remainingToCharge);
-    }
-
-    const nextPayload = {
-      email: data.email || email,
-      plan: data.plan || 'free',
-      monthlyMinutes: Number(monthly.toFixed(1)),
-      topupMinutes: Number(topup.toFixed(1)),
-      totalMinutesUsed: Number((usedSoFar + amount).toFixed(1)),
-      updatedAt: FieldValue.serverTimestamp(),
+  let data = existing;
+  if (!data) {
+    const sysConfig = await getSystemConfig();
+    data = {
+      email,
+      plan: 'free',
+      monthlyMinutes: 0,
+      topupMinutes: Math.max(0, Number(sysConfig.freeWelcomeMinutes ?? 15)),
+      totalMinutesUsed: 0,
+      profile: {
+        displayName: '',
+        defaultChurch: '',
+        defaultLanguageProfile: 'auto',
+        includeTranslations: true,
+      },
+      createdAt: nowIso,
     };
+  }
 
-    if (!snap.exists) {
-      nextPayload.createdAt = FieldValue.serverTimestamp();
-    }
+  let monthly = Math.max(0, Number(data.monthlyMinutes ?? 0));
+  let topup = Math.max(0, Number(data.topupMinutes ?? 0));
+  const usedSoFar = Math.max(0, Number(data.totalMinutesUsed ?? 0));
 
-    tx.set(userRef, nextPayload, { merge: true });
-    tx.set(usageRef, {
-      minutesCharged: amount,
-      bytes: Number(meta.bytes || 0),
-      language: String(meta.language || ''),
-      createdAt: FieldValue.serverTimestamp(),
-    });
+  let remainingToCharge = amount;
+  if (monthly >= remainingToCharge) {
+    monthly -= remainingToCharge;
+    remainingToCharge = 0;
+  } else {
+    remainingToCharge -= monthly;
+    monthly = 0;
+    topup = Math.max(0, topup - remainingToCharge);
+  }
 
-    return formatQuotaDoc(uid, email, nextPayload);
+  const nextPayload = {
+    ...data,
+    email: data.email || email,
+    plan: data.plan || 'free',
+    monthlyMinutes: Number(monthly.toFixed(1)),
+    topupMinutes: Number(topup.toFixed(1)),
+    totalMinutesUsed: Number((usedSoFar + amount).toFixed(1)),
+    updatedAt: nowIso,
+  };
+
+  await firestoreSet(`users/${uid}`, nextPayload);
+  await firestoreAdd(`users/${uid}/usage`, {
+    minutesCharged: amount,
+    bytes: Number(meta.bytes || 0),
+    language: String(meta.language || ''),
+    createdAt: nowIso,
   });
+
+  return formatQuotaDoc(uid, email, nextPayload);
+}
+
+export async function updateUserProfile(uid, email, profilePatch = {}) {
+  const existing = await firestoreGet(`users/${uid}`);
+  const currentProfile = existing?.profile || {};
+  const nowIso = new Date().toISOString();
+
+  const sysConfig = existing ? null : await getSystemConfig();
+  const welcomeMins = sysConfig
+    ? Math.max(0, Number(sysConfig.freeWelcomeMinutes ?? 15))
+    : 0;
+
+  const mergedProfile = {
+    displayName:
+      typeof profilePatch.displayName === 'string'
+        ? profilePatch.displayName.trim().slice(0, 80)
+        : String(currentProfile.displayName || ''),
+    defaultChurch:
+      typeof profilePatch.defaultChurch === 'string'
+        ? profilePatch.defaultChurch.trim().slice(0, 120)
+        : String(currentProfile.defaultChurch || ''),
+    defaultLanguageProfile:
+      typeof profilePatch.defaultLanguageProfile === 'string' &&
+      profilePatch.defaultLanguageProfile.trim()
+        ? profilePatch.defaultLanguageProfile.trim().slice(0, 32)
+        : String(currentProfile.defaultLanguageProfile || 'auto'),
+    includeTranslations:
+      typeof profilePatch.includeTranslations === 'boolean'
+        ? profilePatch.includeTranslations
+        : typeof currentProfile.includeTranslations === 'boolean'
+        ? currentProfile.includeTranslations
+        : true,
+  };
+
+  const payload = {
+    email: existing?.email || email || '',
+    plan: existing?.plan || 'free',
+    monthlyMinutes: Number(existing?.monthlyMinutes ?? 0),
+    topupMinutes: Number(
+      existing ? existing?.topupMinutes ?? 0 : welcomeMins
+    ),
+    totalMinutesUsed: Number(existing?.totalMinutesUsed ?? 0),
+    profile: mergedProfile,
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+
+  await firestoreSet(`users/${uid}`, payload);
+  return formatQuotaDoc(uid, email, payload);
+}
+
+/**
+ * Permanently deletes a user's Firestore usage history, Firestore user profile,
+ * AND Firebase Authentication account (Apple Guideline 5.1.1(v) compliant).
+ */
+export async function deleteUserAccount(uid) {
+  const sa = resolveServiceAccount();
+  if (!sa) {
+    throw new Error('Firebase service account is not configured.');
+  }
+
+  // 1. Delete usage subcollection docs
+  const usageDocs = await firestoreListDocNames(`users/${uid}/usage`);
+  await Promise.all(usageDocs.map((name) => firestoreDeleteFullName(name)));
+
+  // 2. Delete Firestore user document
+  await firestoreDelete(`users/${uid}`);
+
+  // 3. Delete Firebase Authentication account via Identity Toolkit Admin REST API
+  const token = await getServiceAccountAccessToken();
+  const authDelRes = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/projects/${sa.project_id}/accounts:delete`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ localId: uid }),
+    }
+  );
+
+  if (!authDelRes.ok) {
+    const errText = await authDelRes.text();
+    throw new Error(`Failed to remove Firebase Auth user (${authDelRes.status}): ${errText}`);
+  }
+}
+
+export async function recordDeletionRequest({ email, reason }) {
+  const nowIso = new Date().toISOString();
+  await firestoreAdd('deletion_requests', {
+    email: String(email || '').trim().toLowerCase(),
+    reason: String(reason || '').trim().slice(0, 500),
+    status: 'pending',
+    requestedAt: nowIso,
+  });
+}
+
+// --- Billing & Entitlements (RevenueCat + Paystack) ---
+function parseUsdCents(label, fallbackCents) {
+  const cleaned = String(label || '').replace(/[^0-9.]/g, '');
+  const val = Number(cleaned);
+  return Number.isFinite(val) && val > 0 ? Math.round(val * 100) : fallbackCents;
+}
+
+export function resolveProductGrant(productId, sysConfig = DEFAULT_SYSTEM_CONFIG) {
+  const id = String(productId || '').trim().toLowerCase();
+  const proMins = Number(sysConfig.proMonthlyMinutes ?? 900);
+  const churchMins = Number(sysConfig.churchMonthlyMinutes ?? 2400);
+
+  if (id.includes('pro_yearly') || id.includes('pro.yearly')) {
+    return {
+      productId: 'pro_yearly',
+      kind: 'subscription',
+      plan: 'pro',
+      minutes: Number(sysConfig.proYearlyMinutes ?? proMins),
+      usdCents: parseUsdCents(sysConfig.proYearlyPriceLabel, 5999),
+    };
+  }
+  if (id.includes('pro_monthly') || id.includes('pro.monthly')) {
+    return {
+      productId: 'pro_monthly',
+      kind: 'subscription',
+      plan: 'pro',
+      minutes: proMins,
+      usdCents: parseUsdCents(sysConfig.proMonthlyPriceLabel, 699),
+    };
+  }
+  if (id.includes('church')) {
+    return {
+      productId: 'church_monthly',
+      kind: 'subscription',
+      plan: 'church',
+      minutes: churchMins,
+      usdCents: parseUsdCents(sysConfig.churchMonthlyPriceLabel, 3900),
+    };
+  }
+  if (id.includes('pack_5h') || id.includes('5h')) {
+    return {
+      productId: 'pack_5h',
+      kind: 'credit_pack',
+      plan: null,
+      minutes: 300,
+      usdCents: parseUsdCents(sysConfig.pack5hPriceLabel, 499),
+    };
+  }
+  if (id.includes('pack_15h') || id.includes('15h')) {
+    return {
+      productId: 'pack_15h',
+      kind: 'credit_pack',
+      plan: null,
+      minutes: 900,
+      usdCents: parseUsdCents(sysConfig.pack15hPriceLabel, 1199),
+    };
+  }
+  if (id.includes('pack_40h') || id.includes('40h')) {
+    return {
+      productId: 'pack_40h',
+      kind: 'credit_pack',
+      plan: null,
+      minutes: 2400,
+      usdCents: parseUsdCents(sysConfig.pack40hPriceLabel, 2499),
+    };
+  }
+  return null;
+}
+
+/**
+ * Idempotently applies a verified RevenueCat or Paystack billing event to Firestore.
+ * Uses `billing_events/{eventId}` to prevent double-crediting on webhook retries.
+ */
+export async function applyBillingEvent({
+  eventId,
+  uid,
+  email = '',
+  action, // 'subscription_active' | 'credit_pack' | 'subscription_expired'
+  plan = 'free',
+  minutes = 0,
+  provider = 'unknown',
+  productId = '',
+}) {
+  const safeEventId = String(eventId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!safeEventId || !uid) {
+    throw new Error('Missing eventId or uid for billing event.');
+  }
+
+  // Deduplicate webhook retries
+  const alreadyProcessed = await firestoreGet(`billing_events/${safeEventId}`);
+  if (alreadyProcessed) {
+    return { deduplicated: true };
+  }
+
+  const nowIso = new Date().toISOString();
+  const existing = await firestoreGet(`users/${uid}`);
+  const base = existing || {
+    email,
+    plan: 'free',
+    monthlyMinutes: 0,
+    topupMinutes: 0,
+    totalMinutesUsed: 0,
+    profile: {
+      displayName: '',
+      defaultChurch: '',
+      defaultLanguageProfile: 'auto',
+      includeTranslations: true,
+    },
+    createdAt: nowIso,
+  };
+
+  let nextPlan = base.plan || 'free';
+  let nextMonthly = Math.max(0, Number(base.monthlyMinutes ?? 0));
+  let nextTopup = Math.max(0, Number(base.topupMinutes ?? 0));
+
+  if (action === 'subscription_active') {
+    nextPlan = plan || 'pro';
+    nextMonthly = Math.max(0, Number(minutes || 0));
+  } else if (action === 'credit_pack') {
+    nextTopup = Number((nextTopup + Math.max(0, Number(minutes || 0))).toFixed(1));
+  } else if (action === 'subscription_expired') {
+    nextPlan = 'free';
+    nextMonthly = 0;
+  }
+
+  const updatedUser = {
+    ...base,
+    email: base.email || email,
+    plan: nextPlan,
+    monthlyMinutes: nextMonthly,
+    topupMinutes: nextTopup,
+    updatedAt: nowIso,
+  };
+
+  await firestoreSet(`users/${uid}`, updatedUser);
+  await firestoreSet(`billing_events/${safeEventId}`, {
+    uid,
+    email: updatedUser.email,
+    action,
+    plan: nextPlan,
+    minutes: Number(minutes || 0),
+    provider,
+    productId,
+    processedAt: nowIso,
+  });
+
+  return {
+    deduplicated: false,
+    quota: formatQuotaDoc(uid, email, updatedUser),
+  };
 }

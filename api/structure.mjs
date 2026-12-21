@@ -1,5 +1,6 @@
 import {
   authenticateRequest,
+  getSystemConfig,
   isFirebaseAdminConfigured,
 } from './_lib/firebaseAdmin.mjs';
 import {
@@ -22,6 +23,18 @@ export async function POST(request) {
       {
         error:
           'Structuring service is not configured yet. Add OPENAI_API_KEY in Vercel Environment Variables.',
+      },
+      503
+    );
+  }
+
+  const sysConfig = await getSystemConfig();
+  if (sysConfig.maintenanceMode) {
+    return jsonResponse(
+      {
+        error:
+          sysConfig.maintenanceMessage ||
+          'Sermon Voicenote is undergoing brief maintenance. Please try again shortly.',
       },
       503
     );
@@ -53,7 +66,10 @@ export async function POST(request) {
       return jsonResponse({ error: 'rawTranscript is required.' }, 400);
     }
 
-    const model = process.env.OPENAI_STRUCTURING_MODEL || 'gpt-6.1-terra';
+    const model =
+      String(sysConfig.structuringModel || '').trim() ||
+      process.env.OPENAI_STRUCTURING_MODEL ||
+      'gpt-6.1-terra';
     const systemPrompt = buildStructuringSystemPrompt({
       primaryLabel,
       secondaryLabel: secondaryLabel || null,

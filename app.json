@@ -6,11 +6,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#08101E"
-    },
     "ios": {
       "bundleIdentifier": "com.fajostech.sermonvoicenote",
       "supportsTablet": true,
@@ -34,6 +29,14 @@
       "bundler": "metro"
     },
     "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "backgroundColor": "#08101E",
+          "resizeMode": "contain"
+        }
+      ],
       "expo-sqlite",
       [
         "expo-audio",
