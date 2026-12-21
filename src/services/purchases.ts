@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import Purchases, { PRODUCT_CATEGORY } from 'react-native-purchases';
-import { fetchAccountStatus } from './api';
+import { UserQuota, fetchAccountStatus } from './api';
 import {
   CREDIT_PACK_PRODUCTS,
   SUBSCRIPTION_PRODUCTS,
@@ -100,6 +100,32 @@ export async function fetchStorePriceMap(): Promise<Record<string, string>> {
   return map;
 }
 
+async function waitForQuotaUpdate(
+  previousQuota: UserQuota | null
+): Promise<UserQuota | null> {
+  const prevMinutes = previousQuota?.remainingMinutes ?? -1;
+  const prevPlan = previousQuota?.plan ?? '';
+
+  // Poll briefly (up to ~8s) so RevenueCat's webhook has time to commit to Firestore
+  // before we navigate the user to their Profile screen.
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const status = await fetchAccountStatus().catch(() => null);
+    const next = status?.quota ?? null;
+    if (next) {
+      const minutesIncreased = prevMinutes >= 0 && next.remainingMinutes > prevMinutes;
+      const planChanged = Boolean(prevPlan) && next.plan !== prevPlan;
+      if (minutesIncreased || planChanged) {
+        return next;
+      }
+      if (attempt === 9) {
+        return next;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+  return previousQuota;
+}
+
 export async function purchaseProduct(
   product: PaywallProduct,
   _options?: PurchaseOptions
@@ -113,15 +139,21 @@ export async function purchaseProduct(
   }
 
   try {
+    // Capture balance before purchase so we know the exact moment the webhook lands
+    const beforeStatus = await fetchAccountStatus().catch(() => null);
+    const previousQuota = beforeStatus?.quota ?? null;
+
     const category =
       product.kind === 'credit_pack'
         ? PRODUCT_CATEGORY.NON_SUBSCRIPTION
         : PRODUCT_CATEGORY.SUBSCRIPTION;
 
     // 1. Try direct store product lookup with category
-    let storeProducts = await Purchases.getProducts([product.id], category).catch(
+    const storeProducts = await Purchases.getProducts([product.id], category).catch(
       () => []
     );
+
+    let purchased = false;
 
     // 2. Fallback: try Offerings packages (handles RevenueCat Test Store & Offerings mapping)
     if (!storeProducts || storeProducts.length === 0) {
@@ -135,28 +167,25 @@ export async function purchaseProduct(
       );
       if (matchedPkg) {
         await Purchases.purchasePackage(matchedPkg);
-        const status = await fetchAccountStatus().catch(() => null);
-        return {
-          ok: true,
-          message: `${product.name} purchased! Your minutes will reflect shortly.`,
-          quota: status?.quota ?? null,
-        };
+        purchased = true;
       }
+    } else {
+      await Purchases.purchaseStoreProduct(storeProducts[0]);
+      purchased = true;
     }
 
-    if (!storeProducts || storeProducts.length === 0) {
+    if (!purchased) {
       return {
         ok: false,
         message: `Product "${product.id}" was not returned by the store. Verify it is active in App Store Connect / Google Play and linked in RevenueCat.`,
       };
     }
 
-    await Purchases.purchaseStoreProduct(storeProducts[0]);
-    const status = await fetchAccountStatus().catch(() => null);
+    const freshQuota = await waitForQuotaUpdate(previousQuota);
     return {
       ok: true,
-      message: `${product.name} purchased! Your minutes will reflect shortly.`,
-      quota: status?.quota ?? null,
+      message: `${product.name} activated!`,
+      quota: freshQuota,
     };
   } catch (err) {
     const maybeErr = err as { userCancelled?: boolean; message?: string };

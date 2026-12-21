@@ -32,6 +32,7 @@ interface PaywallScreenProps {
   quota: UserQuota | null;
   remoteConfig: RemoteSystemConfig | null;
   onQuotaUpdate: (quota: UserQuota | null) => void;
+  onPurchaseSuccess: () => void;
   onOpenLegal: (doc: LegalDocType) => void;
   onOpenSignIn: () => void;
   onBack: () => void;
@@ -49,6 +50,7 @@ export function PaywallScreen({
   quota,
   remoteConfig,
   onQuotaUpdate,
+  onPurchaseSuccess,
   onOpenLegal,
   onOpenSignIn,
   onBack,
@@ -152,8 +154,18 @@ export function PaywallScreen({
       });
       if (res.quota) onQuotaUpdate(res.quota);
       setStatusMsg({ text: res.message, isError: !res.ok });
-      if (Platform.OS !== 'web' && res.message && res.message !== 'Purchase canceled.') {
-        Alert.alert(res.ok ? 'Purchase Complete' : 'Purchase Notice', res.message);
+      if (res.ok && Platform.OS !== 'web') {
+        Alert.alert('Purchase Complete', res.message, [
+          { text: 'View Profile', onPress: onPurchaseSuccess },
+        ]);
+        onPurchaseSuccess();
+      } else if (
+        !res.ok &&
+        Platform.OS !== 'web' &&
+        res.message &&
+        res.message !== 'Purchase canceled.'
+      ) {
+        Alert.alert('Purchase Notice', res.message);
       }
     } finally {
       setPurchasingId(null);

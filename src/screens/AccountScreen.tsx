@@ -31,7 +31,11 @@ interface AccountScreenProps {
   settings: AppSettings;
   onRefreshQuota: () => Promise<void>;
   onQuotaUpdate: (quota: UserQuota | null) => void;
-  onSaveSettings: (next: AppSettings) => Promise<void>;
+  onSaveSettings: (
+    next: AppSettings,
+    options?: { skipCloudSync?: boolean }
+  ) => Promise<void>;
+  onSignedOut: () => Promise<void>;
   onOpenPaywall: () => void;
   onOpenLegal: (doc: LegalDocType) => void;
   onBack: () => void;
@@ -55,6 +59,7 @@ export function AccountScreen({
   onRefreshQuota,
   onQuotaUpdate,
   onSaveSettings,
+  onSignedOut,
   onOpenPaywall,
   onOpenLegal,
   onBack,
@@ -76,12 +81,19 @@ export function AccountScreen({
 
   const firebaseReady = isFirebaseClientConfigured();
 
+  // Sync form fields from cloud profile when signed-in user or cloud profile changes,
+  // and clear all fields immediately when signed out.
   useEffect(() => {
+    if (!userEmail) {
+      setDisplayName('');
+      setDefaultChurch('');
+      return;
+    }
     if (quota?.profile) {
       setDisplayName(quota.profile.displayName || '');
-      setDefaultChurch(quota.profile.defaultChurch || safeSettings.defaultChurch || '');
+      setDefaultChurch(quota.profile.defaultChurch || '');
     }
-  }, [quota?.profile, safeSettings.defaultChurch]);
+  }, [userEmail, quota?.uid, quota?.profile?.displayName, quota?.profile?.defaultChurch]);
 
   const handleSubmitAuth = async () => {
     setErrorMsg(null);
@@ -131,18 +143,25 @@ export function AccountScreen({
     setInfoMsg(null);
     setSyncing(true);
     try {
+      const trimmedName = displayName.trim();
+      const trimmedChurch = defaultChurch.trim();
       const nextSettings: AppSettings = {
         ...safeSettings,
-        defaultChurch: defaultChurch.trim(),
+        defaultChurch: trimmedChurch,
       };
-      await onSaveSettings(nextSettings);
+      // Save locally without triggering a competing cloud sync, then send one atomic profile update
+      await onSaveSettings(nextSettings, { skipCloudSync: true });
       const updated = await syncUserProfile({
-        displayName: displayName.trim(),
-        defaultChurch: nextSettings.defaultChurch,
+        displayName: trimmedName,
+        defaultChurch: trimmedChurch,
         defaultLanguageProfile: nextSettings.defaultLanguageProfile,
         includeTranslations: nextSettings.includeTranslations,
       });
-      if (updated) onQuotaUpdate(updated);
+      if (updated) {
+        onQuotaUpdate(updated);
+        setDisplayName(updated.profile?.displayName ?? trimmedName);
+        setDefaultChurch(updated.profile?.defaultChurch ?? trimmedChurch);
+      }
       setInfoMsg('Profile synced to the cloud across your devices.');
     } catch (err) {
       setErrorMsg(
@@ -153,14 +172,42 @@ export function AccountScreen({
     }
   };
 
-  const handleSignOut = async () => {
+  const executeSignOut = async () => {
     setBusy(true);
+    setErrorMsg(null);
+    setInfoMsg(null);
     try {
       await signOutUser();
-      onQuotaUpdate(null);
+      setDisplayName('');
+      setDefaultChurch('');
+      setEmail('');
+      setPassword('');
+      await onSignedOut();
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSignOut = () => {
+    const message =
+      'Sign out of your account? Your synced profile and session will be cleared from this device until you sign back in.';
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.confirm(`Sign Out?\n\n${message}`)) {
+        void executeSignOut();
+      }
+      return;
+    }
+
+    Alert.alert('Sign Out?', message, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Sign Out',
+        style: 'destructive',
+        onPress: () => {
+          void executeSignOut();
+        },
+      },
+    ]);
   };
 
   const executeAccountDeletion = async () => {
@@ -170,7 +217,9 @@ export function AccountScreen({
     try {
       await deleteMyAccount();
       await signOutUser();
-      onQuotaUpdate(null);
+      setDisplayName('');
+      setDefaultChurch('');
+      await onSignedOut();
       setInfoMsg('Your account and cloud profile have been permanently deleted.');
     } catch (err) {
       setErrorMsg(

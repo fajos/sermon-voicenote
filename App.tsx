@@ -113,11 +113,14 @@ export default function App() {
     };
   }, []);
 
-  const handleSaveSettings = async (next: AppSettings) => {
+  const handleSaveSettings = async (
+    next: AppSettings,
+    options?: { skipCloudSync?: boolean }
+  ) => {
     await saveSettings(next);
     setSettings(next);
     // Sync preferences to cloud profile automatically for all signed-in users
-    if (userEmail) {
+    if (userEmail && !options?.skipCloudSync) {
       syncUserProfile({
         defaultChurch: next.defaultChurch,
         defaultLanguageProfile: next.defaultLanguageProfile,
@@ -128,6 +131,14 @@ export default function App() {
         })
         .catch(() => {});
     }
+  };
+
+  const handleSignedOut = async () => {
+    setUserEmail(null);
+    setQuota(null);
+    setSettings({ ...DEFAULT_SETTINGS });
+    await saveSettings({ ...DEFAULT_SETTINGS });
+    await syncPurchaseUser(null);
   };
 
   const handleCreatedSermon = async (sermon: SermonNote) => {
@@ -191,6 +202,7 @@ export default function App() {
             quota={quota}
             remoteConfig={remoteConfig}
             onQuotaUpdate={setQuota}
+            onPurchaseSuccess={() => setRoute({ name: 'account' })}
             onOpenLegal={(doc) =>
               setRoute({ name: 'legal', doc, returnTo: 'paywall' })
             }
@@ -205,6 +217,7 @@ export default function App() {
             onRefreshQuota={refreshQuota}
             onQuotaUpdate={setQuota}
             onSaveSettings={handleSaveSettings}
+            onSignedOut={handleSignedOut}
             onOpenPaywall={() => setRoute({ name: 'paywall' })}
             onOpenLegal={(doc) =>
               setRoute({ name: 'legal', doc, returnTo: 'account' })
