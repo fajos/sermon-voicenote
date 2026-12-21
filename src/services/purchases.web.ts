@@ -2,20 +2,21 @@ import { fetchAccountStatus } from './api';
 import { getCurrentIdToken } from './firebase';
 import {
   CREDIT_PACK_PRODUCTS,
+  SUBSCRIPTION_PRODUCTS,
+} from './purchases.shared';
+import type {
   PaywallProduct,
   PlanProductId,
   PurchaseActionResult,
   PurchaseOptions,
-  SUBSCRIPTION_PRODUCTS,
 } from './purchases.shared';
 
-export {
-  CREDIT_PACK_PRODUCTS,
-  SUBSCRIPTION_PRODUCTS,
-  type PaywallProduct,
-  type PlanProductId,
-  type PurchaseActionResult,
-  type PurchaseOptions,
+export { CREDIT_PACK_PRODUCTS, SUBSCRIPTION_PRODUCTS };
+export type {
+  PaywallProduct,
+  PlanProductId,
+  PurchaseActionResult,
+  PurchaseOptions,
 };
 
 function getWebApiBaseUrl(): string {

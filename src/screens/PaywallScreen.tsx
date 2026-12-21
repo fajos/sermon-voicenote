@@ -58,8 +58,26 @@ export function PaywallScreen({
     null
   );
 
-  // Apply live Firestore system_config/app price labels when available
+  const useWebNgn =
+    Platform.OS === 'web' &&
+    (remoteConfig?.paystackCurrency || 'NGN').toUpperCase() === 'NGN';
+
+  const formatNgn = (amount: number) => `₦${Math.round(amount).toLocaleString()}`;
+
+  // Apply live Firestore system_config/app prices (clean NGN on Paystack Web, USD on App Store/Play)
   const subscriptions: PaywallProduct[] = SUBSCRIPTION_PRODUCTS.map((p) => {
+    if (useWebNgn) {
+      if (p.id === 'pro_yearly') {
+        return { ...p, priceLabel: formatNgn(remoteConfig?.proYearlyNgn ?? 45000) };
+      }
+      if (p.id === 'pro_monthly') {
+        return { ...p, priceLabel: formatNgn(remoteConfig?.proMonthlyNgn ?? 4500) };
+      }
+      if (p.id === 'church_monthly') {
+        return { ...p, priceLabel: formatNgn(remoteConfig?.churchMonthlyNgn ?? 25000) };
+      }
+      return p;
+    }
     if (!remoteConfig) return p;
     if (p.id === 'pro_yearly') {
       return { ...p, priceLabel: remoteConfig.proYearlyPriceLabel || p.priceLabel };
@@ -74,6 +92,18 @@ export function PaywallScreen({
   });
 
   const creditPacks: PaywallProduct[] = CREDIT_PACK_PRODUCTS.map((p) => {
+    if (useWebNgn) {
+      if (p.id === 'pack_5h') {
+        return { ...p, priceLabel: formatNgn(remoteConfig?.pack5hNgn ?? 3000) };
+      }
+      if (p.id === 'pack_15h') {
+        return { ...p, priceLabel: formatNgn(remoteConfig?.pack15hNgn ?? 7500) };
+      }
+      if (p.id === 'pack_40h') {
+        return { ...p, priceLabel: formatNgn(remoteConfig?.pack40hNgn ?? 16000) };
+      }
+      return p;
+    }
     if (!remoteConfig) return p;
     if (p.id === 'pack_5h') {
       return { ...p, priceLabel: remoteConfig.pack5hPriceLabel || p.priceLabel };

@@ -16,6 +16,13 @@ export const DEFAULT_SYSTEM_CONFIG = {
   pack5hPriceLabel: '$4.99',
   pack15hPriceLabel: '$11.99',
   pack40hPriceLabel: '$24.99',
+  paystackCurrency: process.env.PAYSTACK_CURRENCY || 'NGN',
+  proMonthlyNgn: 4500,
+  proYearlyNgn: 45000,
+  churchMonthlyNgn: 25000,
+  pack5hNgn: 3000,
+  pack15hNgn: 7500,
+  pack40hNgn: 16000,
   supportEmail: 'support@fajostech.com',
   minAppVersion: '1.0.0',
 };
@@ -401,6 +408,13 @@ export function pickPublicSystemConfig(config) {
     pack5hPriceLabel: String(config.pack5hPriceLabel || '$4.99'),
     pack15hPriceLabel: String(config.pack15hPriceLabel || '$11.99'),
     pack40hPriceLabel: String(config.pack40hPriceLabel || '$24.99'),
+    paystackCurrency: String(config.paystackCurrency || 'NGN'),
+    proMonthlyNgn: Number(config.proMonthlyNgn ?? 4500),
+    proYearlyNgn: Number(config.proYearlyNgn ?? 45000),
+    churchMonthlyNgn: Number(config.churchMonthlyNgn ?? 25000),
+    pack5hNgn: Number(config.pack5hNgn ?? 3000),
+    pack15hNgn: Number(config.pack15hNgn ?? 7500),
+    pack40hNgn: Number(config.pack40hNgn ?? 16000),
     supportEmail: String(config.supportEmail || 'support@fajostech.com'),
     minAppVersion: String(config.minAppVersion || '1.0.0'),
   };
@@ -634,6 +648,7 @@ export function resolveProductGrant(productId, sysConfig = DEFAULT_SYSTEM_CONFIG
       plan: 'pro',
       minutes: Number(sysConfig.proYearlyMinutes ?? proMins),
       usdCents: parseUsdCents(sysConfig.proYearlyPriceLabel, 5999),
+      ngnKobo: Math.round(Number(sysConfig.proYearlyNgn ?? 45000) * 100),
     };
   }
   if (id.includes('pro_monthly') || id.includes('pro.monthly')) {
@@ -643,6 +658,7 @@ export function resolveProductGrant(productId, sysConfig = DEFAULT_SYSTEM_CONFIG
       plan: 'pro',
       minutes: proMins,
       usdCents: parseUsdCents(sysConfig.proMonthlyPriceLabel, 699),
+      ngnKobo: Math.round(Number(sysConfig.proMonthlyNgn ?? 4500) * 100),
     };
   }
   if (id.includes('church')) {
@@ -652,6 +668,7 @@ export function resolveProductGrant(productId, sysConfig = DEFAULT_SYSTEM_CONFIG
       plan: 'church',
       minutes: churchMins,
       usdCents: parseUsdCents(sysConfig.churchMonthlyPriceLabel, 3900),
+      ngnKobo: Math.round(Number(sysConfig.churchMonthlyNgn ?? 25000) * 100),
     };
   }
   if (id.includes('pack_5h') || id.includes('5h')) {
@@ -661,6 +678,7 @@ export function resolveProductGrant(productId, sysConfig = DEFAULT_SYSTEM_CONFIG
       plan: null,
       minutes: 300,
       usdCents: parseUsdCents(sysConfig.pack5hPriceLabel, 499),
+      ngnKobo: Math.round(Number(sysConfig.pack5hNgn ?? 3000) * 100),
     };
   }
   if (id.includes('pack_15h') || id.includes('15h')) {
@@ -670,6 +688,7 @@ export function resolveProductGrant(productId, sysConfig = DEFAULT_SYSTEM_CONFIG
       plan: null,
       minutes: 900,
       usdCents: parseUsdCents(sysConfig.pack15hPriceLabel, 1199),
+      ngnKobo: Math.round(Number(sysConfig.pack15hNgn ?? 7500) * 100),
     };
   }
   if (id.includes('pack_40h') || id.includes('40h')) {
@@ -679,6 +698,7 @@ export function resolveProductGrant(productId, sysConfig = DEFAULT_SYSTEM_CONFIG
       plan: null,
       minutes: 2400,
       usdCents: parseUsdCents(sysConfig.pack40hPriceLabel, 2499),
+      ngnKobo: Math.round(Number(sysConfig.pack40hNgn ?? 16000) * 100),
     };
   }
   return null;

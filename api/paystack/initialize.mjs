@@ -62,14 +62,14 @@ export async function POST(request) {
       return jsonResponse({ error: 'Selected plan or credit pack is invalid.' }, 400);
     }
 
-    // Paystack expects amount in lowest currency subunit (cents for USD, kobo for NGN).
-    // Configure PAYSTACK_CURRENCY=USD (default) or NGN with PAYSTACK_NGN_RATE in Vercel env vars.
-    const currency = (process.env.PAYSTACK_CURRENCY || 'USD').trim().toUpperCase();
-    const ngnRate = Number(process.env.PAYSTACK_NGN_RATE || 1600);
+    // Default to NGN with explicit clean Naira amounts from system_config/app (no ugly FX conversion).
+    const currency = String(
+      process.env.PAYSTACK_CURRENCY || sysConfig.paystackCurrency || 'NGN'
+    )
+      .trim()
+      .toUpperCase();
     const amountSubunit =
-      currency === 'NGN'
-        ? Math.round((grant.usdCents / 100) * ngnRate * 100)
-        : grant.usdCents;
+      currency === 'NGN' ? grant.ngnKobo : grant.usdCents;
 
     const reference = `sv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const payload = {

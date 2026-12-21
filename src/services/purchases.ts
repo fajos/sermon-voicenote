@@ -3,26 +3,32 @@ import Purchases, { PRODUCT_CATEGORY } from 'react-native-purchases';
 import { fetchAccountStatus } from './api';
 import {
   CREDIT_PACK_PRODUCTS,
+  SUBSCRIPTION_PRODUCTS,
+} from './purchases.shared';
+import type {
   PaywallProduct,
   PlanProductId,
   PurchaseActionResult,
   PurchaseOptions,
-  SUBSCRIPTION_PRODUCTS,
 } from './purchases.shared';
 
-export {
-  CREDIT_PACK_PRODUCTS,
-  SUBSCRIPTION_PRODUCTS,
-  type PaywallProduct,
-  type PlanProductId,
-  type PurchaseActionResult,
-  type PurchaseOptions,
+export { CREDIT_PACK_PRODUCTS, SUBSCRIPTION_PRODUCTS };
+export type {
+  PaywallProduct,
+  PlanProductId,
+  PurchaseActionResult,
+  PurchaseOptions,
 };
 
 let configured = false;
 let currentLoggedInUid: string | null = null;
 
 function getRevenueCatApiKey(): string {
+  // In development (__DEV__), prefer the RevenueCat Test Store key when set
+  if (__DEV__) {
+    const testKey = (process.env.EXPO_PUBLIC_REVENUECAT_TEST_KEY || '').trim();
+    if (testKey) return testKey;
+  }
   if (Platform.OS === 'ios') {
     return (process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY || '').trim();
   }

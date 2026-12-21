@@ -68,6 +68,13 @@ export interface RemoteSystemConfig {
   pack5hPriceLabel: string;
   pack15hPriceLabel: string;
   pack40hPriceLabel: string;
+  paystackCurrency?: string;
+  proMonthlyNgn?: number;
+  proYearlyNgn?: number;
+  churchMonthlyNgn?: number;
+  pack5hNgn?: number;
+  pack15hNgn?: number;
+  pack40hNgn?: number;
   supportEmail: string;
   minAppVersion: string;
 }
