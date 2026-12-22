@@ -1,6 +1,5 @@
 import { SermonFilter, SermonNote } from '../types/sermon';
 import {
-  buildStarterSermon,
   createId,
   extractOrganizationFacets,
   filterSermonsInMemory,
@@ -10,18 +9,18 @@ import {
 export { createId, extractOrganizationFacets, filterSermonsInMemory };
 
 const WEB_STORAGE_KEY = 'sermon_voicenote_sermons_v1';
-const WEB_SEEDED_KEY = 'sermon_voicenote_seeded_v1';
 
 function readWebSermons(): SermonNote[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
-  const seeded = window.localStorage.getItem(WEB_SEEDED_KEY);
-  if (!seeded) {
-    const starter = [buildStarterSermon()];
-    window.localStorage.setItem(WEB_STORAGE_KEY, JSON.stringify(starter));
-    window.localStorage.setItem(WEB_SEEDED_KEY, 'true');
-    return starter;
+  const items = safeJsonParse<SermonNote[]>(
+    window.localStorage.getItem(WEB_STORAGE_KEY),
+    []
+  );
+  const cleaned = items.filter((s) => s.id !== 'sample_sermon_welcome');
+  if (cleaned.length !== items.length) {
+    window.localStorage.setItem(WEB_STORAGE_KEY, JSON.stringify(cleaned));
   }
-  return safeJsonParse<SermonNote[]>(window.localStorage.getItem(WEB_STORAGE_KEY), []);
+  return cleaned;
 }
 
 function writeWebSermons(items: SermonNote[]): void {

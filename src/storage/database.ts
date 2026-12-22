@@ -7,7 +7,6 @@ import {
   TranscriptionStatus,
 } from '../types/sermon';
 import {
-  buildStarterSermon,
   createId,
   extractOrganizationFacets,
   filterSermonsInMemory,
@@ -122,17 +121,10 @@ async function getSqliteDb(): Promise<SQLite.SQLiteDatabase> {
         // Column already exists
       }
 
-      const seeded = await db.getFirstAsync<{ value: string }>(
-        'SELECT value FROM meta WHERE key = ?',
-        ['seeded_v1']
-      );
-      if (!seeded) {
-        await upsertSermonNative(db, buildStarterSermon());
-        await db.runAsync('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)', [
-          'seeded_v1',
-          'true',
-        ]);
-      }
+      // Remove legacy sample sermon if present from earlier dev builds
+      await db.runAsync('DELETE FROM sermons WHERE id = ?', [
+        'sample_sermon_welcome',
+      ]);
       return db;
     })();
   }
