@@ -472,21 +472,36 @@ export function pickPublicSystemConfig(config) {
   };
 }
 
+function computeFallbackSubscriptionExpiry(data) {
+  const plan = String(data?.plan || 'free');
+  if (plan === 'free') return null;
+  const anchorRaw = data?.updatedAt || data?.createdAt;
+  const anchorMs = anchorRaw ? new Date(anchorRaw).getTime() : NaN;
+  const baseMs = Number.isFinite(anchorMs) ? anchorMs : Date.now();
+  const isYearly = String(data?.subscriptionProductId || '').includes('yearly');
+  const days = isYearly ? 365 : 30;
+  return new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
 // --- User Quota & Profile ---
 function formatQuotaDoc(uid, email, data) {
   const monthlyMinutes = Math.max(0, Number(data?.monthlyMinutes ?? 0));
   const topupMinutes = Math.max(0, Number(data?.topupMinutes ?? 0));
   const totalMinutesUsed = Math.max(0, Number(data?.totalMinutesUsed ?? 0));
+  const plan = data?.plan || 'free';
+  const resolvedExpiresAt =
+    data?.subscriptionExpiresAt ||
+    (plan !== 'free' ? computeFallbackSubscriptionExpiry(data) : null);
   return {
     uid,
     email: data?.email || email || '',
-    plan: data?.plan || 'free',
+    plan,
     monthlyMinutes: Number(monthlyMinutes.toFixed(1)),
     topupMinutes: Number(topupMinutes.toFixed(1)),
     remainingMinutes: Number((monthlyMinutes + topupMinutes).toFixed(1)),
     totalMinutesUsed: Number(totalMinutesUsed.toFixed(1)),
     subscriptionProductId: data?.subscriptionProductId || null,
-    subscriptionExpiresAt: data?.subscriptionExpiresAt || null,
+    subscriptionExpiresAt: resolvedExpiresAt,
     subscriptionCanceled: Boolean(data?.subscriptionCanceled),
     profile: {
       displayName: String(data?.profile?.displayName || ''),
@@ -585,6 +600,40 @@ export async function deductUserMinutes(uid, email, minutesToDeduct, meta = {}) 
     createdAt: nowIso,
   });
 
+  return formatQuotaDoc(uid, email, nextPayload);
+}
+
+export async function syncSubscriptionMetadata(uid, email, sub = {}) {
+  const existing = await firestoreGet(`users/${uid}`);
+  if (!existing || !existing.plan || existing.plan === 'free') {
+    return existing ? formatQuotaDoc(uid, email, existing) : null;
+  }
+
+  const nextExpiresAt =
+    typeof sub.expiresAt === 'string' && !Number.isNaN(new Date(sub.expiresAt).getTime())
+      ? new Date(sub.expiresAt).toISOString()
+      : existing.subscriptionExpiresAt || null;
+
+  const allowedProducts = new Set(['pro_monthly', 'pro_yearly', 'church_monthly']);
+  const nextProductId =
+    typeof sub.productId === 'string' && allowedProducts.has(sub.productId)
+      ? sub.productId
+      : existing.subscriptionProductId || null;
+
+  const nextCanceled =
+    typeof sub.canceled === 'boolean'
+      ? sub.canceled
+      : Boolean(existing.subscriptionCanceled);
+
+  const nextPayload = {
+    ...existing,
+    subscriptionProductId: nextProductId,
+    subscriptionExpiresAt: nextExpiresAt,
+    subscriptionCanceled: nextCanceled,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await firestoreSet(`users/${uid}`, nextPayload);
   return formatQuotaDoc(uid, email, nextPayload);
 }
 

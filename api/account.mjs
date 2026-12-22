@@ -4,6 +4,7 @@ import {
   deleteUserAccount,
   getOrCreateUserQuota,
   isFirebaseAdminConfigured,
+  syncSubscriptionMetadata,
   updateUserProfile,
 } from './_lib/firebaseAdmin.mjs';
 import { jsonResponse, optionsResponse } from './_lib/prompts.mjs';
@@ -47,7 +48,9 @@ export async function PUT(request) {
   try {
     const user = await authenticateRequest(request);
     const body = await request.json();
-    const quota = await updateUserProfile(user.uid, user.email, body?.profile || body);
+    const quota = body?.subscriptionSync
+      ? await syncSubscriptionMetadata(user.uid, user.email, body.subscriptionSync)
+      : await updateUserProfile(user.uid, user.email, body?.profile || body);
     return jsonResponse({
       authEnabled: true,
       quota,

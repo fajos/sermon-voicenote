@@ -509,6 +509,27 @@ export function buildLibraryContext(sermons: SermonNote[], question: string): st
     .join('\n\n');
 }
 
+export async function syncSubscriptionMetadata(sub: {
+  productId?: string | null;
+  expiresAt?: string | null;
+  canceled?: boolean;
+}): Promise<UserQuota | null> {
+  const authHeaders = await getAuthHeaders();
+  if (!authHeaders.Authorization) return null;
+
+  const response = await fetch(`${API_BASE_URL}/api/account`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ subscriptionSync: sub }),
+  });
+  if (!response.ok) return null;
+  const data = (await response.json()) as { quota?: UserQuota | null };
+  return data.quota ?? null;
+}
+
 export async function askSermons(params: {
   question: string;
   mode: 'single' | 'library';

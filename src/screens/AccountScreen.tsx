@@ -12,7 +12,12 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { isAdminUserEmail } from '../services/adminApi';
-import { UserQuota, deleteMyAccount, syncUserProfile } from '../services/api';
+import {
+  UserQuota,
+  deleteMyAccount,
+  syncSubscriptionMetadata,
+  syncUserProfile,
+} from '../services/api';
 import {
   LocalStoreSubscription,
   fetchLocalStoreSubscription,
@@ -112,18 +117,38 @@ export function AccountScreen({
     let active = true;
     fetchLocalStoreSubscription()
       .then((sub) => {
-        if (active && sub) setLocalSub(sub);
+        if (!active || !sub) return;
+        setLocalSub(sub);
+        if (
+          userEmail &&
+          quota &&
+          quota.plan !== 'free' &&
+          sub.expiresAt &&
+          (quota.subscriptionExpiresAt !== sub.expiresAt ||
+            Boolean(quota.subscriptionCanceled) !== Boolean(sub.canceled) ||
+            (sub.activeProductId && quota.subscriptionProductId !== sub.activeProductId))
+        ) {
+          void syncSubscriptionMetadata({
+            productId: sub.activeProductId,
+            expiresAt: sub.expiresAt,
+            canceled: sub.canceled,
+          })
+            .then((updated) => {
+              if (active && updated) onQuotaUpdate(updated);
+            })
+            .catch(() => {});
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [userEmail]);
+  }, [userEmail, quota?.plan, quota?.subscriptionProductId]);
 
   const effectiveExpiresAt =
-    quota?.subscriptionExpiresAt || localSub?.expiresAt || null;
+    localSub?.expiresAt || quota?.subscriptionExpiresAt || null;
   const effectiveCanceled =
-    quota?.subscriptionCanceled ?? localSub?.canceled ?? false;
+    localSub?.canceled ?? quota?.subscriptionCanceled ?? false;
 
   // Sync form fields from cloud profile when signed-in user or cloud profile changes,
   // and clear all fields immediately when signed out.
