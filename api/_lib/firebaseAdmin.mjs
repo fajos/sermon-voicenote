@@ -472,26 +472,12 @@ export function pickPublicSystemConfig(config) {
   };
 }
 
-function computeFallbackSubscriptionExpiry(data) {
-  const plan = String(data?.plan || 'free');
-  if (plan === 'free') return null;
-  const anchorRaw = data?.updatedAt || data?.createdAt;
-  const anchorMs = anchorRaw ? new Date(anchorRaw).getTime() : NaN;
-  const baseMs = Number.isFinite(anchorMs) ? anchorMs : Date.now();
-  const isYearly = String(data?.subscriptionProductId || '').includes('yearly');
-  const days = isYearly ? 365 : 30;
-  return new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString();
-}
-
 // --- User Quota & Profile ---
 function formatQuotaDoc(uid, email, data) {
   const monthlyMinutes = Math.max(0, Number(data?.monthlyMinutes ?? 0));
   const topupMinutes = Math.max(0, Number(data?.topupMinutes ?? 0));
   const totalMinutesUsed = Math.max(0, Number(data?.totalMinutesUsed ?? 0));
   const plan = data?.plan || 'free';
-  const resolvedExpiresAt =
-    data?.subscriptionExpiresAt ||
-    (plan !== 'free' ? computeFallbackSubscriptionExpiry(data) : null);
   return {
     uid,
     email: data?.email || email || '',
@@ -501,7 +487,7 @@ function formatQuotaDoc(uid, email, data) {
     remainingMinutes: Number((monthlyMinutes + topupMinutes).toFixed(1)),
     totalMinutesUsed: Number(totalMinutesUsed.toFixed(1)),
     subscriptionProductId: data?.subscriptionProductId || null,
-    subscriptionExpiresAt: resolvedExpiresAt,
+    subscriptionExpiresAt: data?.subscriptionExpiresAt || null,
     subscriptionCanceled: Boolean(data?.subscriptionCanceled),
     profile: {
       displayName: String(data?.profile?.displayName || ''),
@@ -515,9 +501,74 @@ function formatQuotaDoc(uid, email, data) {
   };
 }
 
+async function fetchRealRevenueCatSubscription(uid) {
+  const rcKey = (
+    process.env.REVENUECAT_SECRET_API_KEY ||
+    process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY ||
+    process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY ||
+    ''
+  ).trim();
+  if (!rcKey || !uid) return null;
+
+  try {
+    const res = await fetch(
+      `https://api.revenuecat.com/v1/subscribers/${encodeURIComponent(uid)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${rcKey}`,
+          Accept: 'application/json',
+        },
+      }
+    );
+    if (!res.ok) return null;
+    const json = await res.json();
+    const subs = json?.subscriber?.subscriptions || {};
+    const now = Date.now();
+    let best = null;
+
+    for (const [productId, info] of Object.entries(subs)) {
+      if (!info || !info.expires_date) continue;
+      const expMs = new Date(info.expires_date).getTime();
+      if (Number.isNaN(expMs)) continue;
+      if (!best || expMs > best.expMs) {
+        const lower = String(productId).toLowerCase();
+        const normalizedId = lower.includes('yearly')
+          ? 'pro_yearly'
+          : lower.includes('church')
+          ? 'church_monthly'
+          : 'pro_monthly';
+        best = {
+          productId: normalizedId,
+          expiresAt: new Date(expMs).toISOString(),
+          canceled: Boolean(info.unsubscribe_detected_at),
+          active: expMs > now,
+          expMs,
+        };
+      }
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
 export async function getOrCreateUserQuota(uid, email = '') {
   const existing = await firestoreGet(`users/${uid}`);
   if (existing) {
+    if (existing.plan && existing.plan !== 'free' && !existing.subscriptionExpiresAt) {
+      const realSub = await fetchRealRevenueCatSubscription(uid);
+      if (realSub?.expiresAt) {
+        const patched = {
+          ...existing,
+          subscriptionProductId: realSub.productId || existing.subscriptionProductId || null,
+          subscriptionExpiresAt: realSub.expiresAt,
+          subscriptionCanceled: Boolean(realSub.canceled),
+          updatedAt: new Date().toISOString(),
+        };
+        await firestoreSet(`users/${uid}`, patched);
+        return formatQuotaDoc(uid, email, patched);
+      }
+    }
     return formatQuotaDoc(uid, email, existing);
   }
 
